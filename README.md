@@ -317,7 +317,6 @@ the cached TradingView universe.
 | `backend/app/routers/{plan,flow,overview,case}.py` | the HTTP seams |
 | `backend/tests/test_plan_*.py`, `test_flow_*.py`, `test_overview_*.py`, `test_case*.py` | conformance, citations, sizing, verdict, refresh, regimes; Flow proxy and causality; Market summary/rotation/cache; the invest case |
 | `docs/architecture/*.puml` | diagrams of the **earlier** 5-route desk — not redrawn for this app |
-| `legacy/` | archived repos, not part of this app |
 | `trading-suite` / `trading-suite.sh` | the runner (identical twins) |
 
 `backend/app/plan/README.md` documents the module itself: the seam, the evidence

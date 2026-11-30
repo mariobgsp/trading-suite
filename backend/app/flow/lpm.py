@@ -92,11 +92,7 @@ def score_frame(
     volume = pd.to_numeric(out["Volume"], errors="coerce").fillna(0.0)
     turnover = (close * volume).replace(0, np.nan)
     avg_volume = volume.rolling(20, min_periods=5).mean()
-    cmf20 = (
-        pd.to_numeric(out["cmf20"], errors="coerce")
-        if "cmf20" in out.columns
-        else cmf(out, 20)
-    )
+    cmf20 = pd.to_numeric(out["cmf20"], errors="coerce") if "cmf20" in out.columns else cmf(out, 20)
 
     foreign = align(foreign_net_idr, out.index)
     broker = align(broker_net_lots, out.index)
@@ -107,16 +103,19 @@ def score_frame(
         np.tanh(3.0 * foreign / turnover) if has_foreign and foreign is not None else None
     )
     broker_pressure = (
-        np.tanh(3.0 * broker / avg_volume)
-        if has_broker and broker is not None
-        else None
+        np.tanh(3.0 * broker / avg_volume) if has_broker and broker is not None else None
     )
 
     warnings: list[str] = []
     if has_broker:
         raw = (
             WEIGHTS["broker"] * broker_pressure.fillna(0.0)
-            + WEIGHTS["foreign"] * (foreign_pressure.fillna(0.0) if has_foreign and foreign_pressure is not None else 0.0)
+            + WEIGHTS["foreign"]
+            * (
+                foreign_pressure.fillna(0.0)
+                if has_foreign and foreign_pressure is not None
+                else 0.0
+            )
             + WEIGHTS["cmf"] * cmf20.fillna(0.0)
         )
         weights = dict(WEIGHTS)
@@ -126,10 +125,9 @@ def score_frame(
             source = "stockbit_broker+cmf"
             warnings.append("stockbit broker flow only; IDX foreign flow unavailable")
     elif has_foreign:
-        raw = (
-            WEIGHTS_FOREIGN_ONLY["foreign"] * foreign_pressure.fillna(0.0)
-            + WEIGHTS_FOREIGN_ONLY["cmf"] * cmf20.fillna(0.0)
-        )
+        raw = WEIGHTS_FOREIGN_ONLY["foreign"] * foreign_pressure.fillna(0.0) + WEIGHTS_FOREIGN_ONLY[
+            "cmf"
+        ] * cmf20.fillna(0.0)
         weights = dict(WEIGHTS_FOREIGN_ONLY)
         source = "idx_foreign+cmf"
     else:

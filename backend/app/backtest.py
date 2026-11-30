@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from app import costs
@@ -266,6 +267,21 @@ def run_backtest(
     method = exit_profile == "method"
     target_pct, method_stop_pct, cap_bars = METHOD_EXIT if method else (0.0, stop_loss_pct, 0)
 
+    # Vectorized pre-extract: one pass over the frame into plain float arrays
+    # so the per-bar loop avoids Series construction + .loc lookups.
+    # coerce mirrors the old per-bar _f() (non-numeric -> 0.0, non-finite -> 0.0).
+    def _col(name: str) -> Any:
+        arr = np.asarray(pd.to_numeric(df[name], errors="coerce"), dtype=float)
+        return np.where(np.isfinite(arr), arr, 0.0)
+
+    closes = _col("Close")
+    opens = _col("Open")
+    lows = _col("Low")
+    highs = _col("High")
+    sig = signals.reindex(df.index).fillna(0).to_numpy(dtype=int, copy=False)
+    dates = [_idx_date(d) for d in df.index]
+    n = len(df)
+
     trades: list[dict[str, Any]] = []
     equity: list[dict[str, Any]] = []
     cash = initial_capital
@@ -279,12 +295,12 @@ def run_backtest(
     highest_price = 0.0
     bars_in_trade = 0
 
-    for i, (date, row) in enumerate(df.iterrows()):
-        close = _f(row.get("Close"))
-        open_ = _f(row.get("Open"))
-        low = _f(row.get("Low"))
-        high = _f(row.get("High"))
-        date_str = _idx_date(df.index[i])
+    for i in range(n):
+        close = closes[i] if math.isfinite(closes[i]) else 0.0
+        open_ = opens[i] if math.isfinite(opens[i]) else 0.0
+        low = lows[i] if math.isfinite(lows[i]) else 0.0
+        high = highs[i] if math.isfinite(highs[i]) else 0.0
+        date_str = dates[i]
 
         if method and pending and not holding:
             # The signal bar's close is bought at this bar's open (study §9).
@@ -303,7 +319,7 @@ def run_backtest(
                     highest_price = fill
                     bars_in_trade = 0
 
-        if not method and not holding and signals.loc[date] == 1:
+        if not method and not holding and sig[i] == 1:
             holding = True
             entry_price = costs.buy_fill_price(close)
             entry_date = date_str
@@ -344,7 +360,7 @@ def run_backtest(
                 elif low <= highest_price * (1 - trailing_stop_pct) and highest_price > entry_price:
                     trigger = "Trailing Stop"
                     exit_price = highest_price * (1 - trailing_stop_pct)
-                elif signals.loc[date] == -1:
+                elif sig[i] == -1:
                     trigger = "Exit Signal"
                     exit_price = close
 
@@ -372,12 +388,12 @@ def run_backtest(
             else:
                 bars_in_trade += 1
 
-        if method and not holding and not pending and signals.loc[date] == 1:
+        if method and not holding and not pending and sig[i] == 1:
             pending = True
 
         bars_held += 1 if holding else 0
         equity_value = cash + (shares * close if holding else 0)
-        equity.append({"date": _idx_date(df.index[i]), "value": round(equity_value, 0)})
+        equity.append({"date": date_str, "value": round(equity_value, 0)})
 
     # Mark-to-market final position
     if holding:

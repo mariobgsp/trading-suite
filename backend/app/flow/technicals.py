@@ -144,9 +144,7 @@ def ichimoku(
     tenkan_line = (high.rolling(tenkan).max() + low.rolling(tenkan).min()) / 2.0
     kijun_line = (high.rolling(kijun).max() + low.rolling(kijun).min()) / 2.0
     span_a = ((tenkan_line + kijun_line) / 2.0).shift(displacement)
-    span_b = (
-        (high.rolling(senkou).max() + low.rolling(senkou).min()) / 2.0
-    ).shift(displacement)
+    span_b = ((high.rolling(senkou).max() + low.rolling(senkou).min()) / 2.0).shift(displacement)
     top = pd.concat([span_a, span_b], axis=1).max(axis=1)
     bottom = pd.concat([span_a, span_b], axis=1).min(axis=1)
     return tenkan_line, kijun_line, top, bottom
@@ -176,9 +174,7 @@ def compute(df: pd.DataFrame) -> pd.DataFrame:
         return out
 
     out["rsi14"] = rsi(out["Close"], RSI_PERIOD)
-    stoch_k, stoch_d = stochastic_oscillator(
-        out, k_period=STOCH_K, d_period=STOCH_D, smooth_k=1
-    )
+    stoch_k, stoch_d = stochastic_oscillator(out, k_period=STOCH_K, d_period=STOCH_D, smooth_k=1)
     out["stoch_k"] = stoch_k
     out["stoch_d"] = stoch_d
 

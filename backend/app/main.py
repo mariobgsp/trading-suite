@@ -115,7 +115,8 @@ def _warm_universe_history() -> None:
             except Exception as exc:  # noqa: BLE001
                 logging.getLogger(__name__).warning("universe warm fetch failed: %s", exc)
                 return
-            warm_universe(tickers, period="2y", interval="1d", workers=8)
+            # 4 workers: 8-wide bursts trip yfinance rate limits on cold boot.
+            warm_universe(tickers, period="2y", interval="1d", workers=4)
             logging.getLogger(__name__).info(
                 "universe history warm scheduled (%d tickers)", len(tickers)
             )

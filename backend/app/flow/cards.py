@@ -168,11 +168,7 @@ def build_card(
 
     warnings: list[str] = []
     if not foreign_fresh:
-        warnings.append(
-            "IDX foreign flow is stale (" 
-            + str(foreign_as_of)
-            + "); using OHLCV + CMF"
-        )
+        warnings.append("IDX foreign flow is stale (" + str(foreign_as_of) + "); using OHLCV + CMF")
     if len(frame) < 240:
         warnings.append("history is shorter than 52 weeks; the 52W distance is partial")
     for warning in flow_meta.get("warnings", []):
@@ -329,9 +325,7 @@ def cards(
         if failed:
             warnings.append(f"{len(failed)} name(s) skipped: {', '.join(failed[:8])}")
         if not foreign_values:
-            warnings.append(
-                "IDX foreign flow unavailable; cards fall back to OHLCV + CMF"
-            )
+            warnings.append("IDX foreign flow unavailable; cards fall back to OHLCV + CMF")
 
         quality = "proxy" if built else "unavailable"
         as_of = max(
@@ -342,9 +336,7 @@ def cards(
             foreign_meta, pd.to_datetime(as_of).date()
         )
         if foreign_values and not foreign_fresh:
-            warnings.append(
-                "IDX foreign flow is stale; the cards use OHLCV + CMF"
-            )
+            warnings.append("IDX foreign flow is stale; the cards use OHLCV + CMF")
         return {
             "available": bool(built),
             "universe": label,

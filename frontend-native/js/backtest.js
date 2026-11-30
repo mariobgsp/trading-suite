@@ -15,7 +15,7 @@ import { api } from "./api.js";
 import { esc, setHTML, fmtIdr, fmtNum, fmtPct, pct, pctRaw } from "./format.js";
 import { strategyCopy, featuredStrategy } from "./present.js";
 import { REFRESH_EVENT } from "./refresh.js";
-import { createEquityChart, readPalette, withAlpha } from "./chart.js";
+import { createEquityChart, observeVisible, readPalette, withAlpha } from "./chart.js";
 
 const PERIODS = [
   ["6mo", "6 bln"],
@@ -124,7 +124,7 @@ function renderEquity(host, result) {
   if (result.hold_index.curve && result.hold_index.curve.length > 1) {
     curves.__index = {
       color: pal.ink, width: 2, dashed: true,
-      points: result.hold_index.curve.map((p) => ({ date: p.date, value: p.value })),
+      points: thin(result.hold_index.curve.map((p) => ({ date: p.date, value: p.value }))),
     };
   }
   const featured = featuredStrategy(result.strategies);
@@ -134,7 +134,7 @@ function renderEquity(host, result) {
     curves[row.strategy] = {
       color: colors[row.strategy] ?? pal.ink, width: 1,
       hidden: !on,
-      points: row.curve.map((p) => ({ date: p.date, value: p.value })),
+      points: thin(row.curve.map((p) => ({ date: p.date, value: p.value }))),
     };
   }
   setHTML(host, `<div class="card" style="padding:8px"><div id="bt-chart"></div>
@@ -150,15 +150,32 @@ function renderEquity(host, result) {
   if (!el) return;
   const visible = {};
   for (const [k, c] of Object.entries(curves)) visible[k] = !c.hidden;
-  equityHandle = createEquityChart(el, curves, {});
+  // Heavy canvas: build only once the card scrolls into view.
+  observeVisible(el, () => {
+    if (!el.isConnected) return;
+    for (const [k, v] of Object.entries(visible)) if (curves[k]) curves[k].hidden = !v;
+    equityHandle = createEquityChart(el, curves, {});
+  });
   host.querySelectorAll("[data-line]").forEach((b) =>
     b.addEventListener("click", () => {
       const k = b.getAttribute("data-line");
       visible[k] = !visible[k];
-      equityHandle.setVisible(k, visible[k]);
+      equityHandle?.setVisible(k, visible[k]);
       b.classList.toggle("off", !visible[k]);
     }),
   );
+}
+
+/* Cap chart points: 5y daily × 12 series draws ~15k points on an ~800px
+ * canvas; 360/series is visually identical and ~4× cheaper to paint. */
+const MAX_PTS = 360;
+function thin(points) {
+  if (points.length <= MAX_PTS) return points;
+  const step = points.length / (MAX_PTS - 1);
+  const out = [];
+  for (let i = 0; i < MAX_PTS - 1; i++) out.push(points[Math.floor(i * step)]);
+  out.push(points[points.length - 1]);
+  return out;
 }
 
 function alphaBasis(result) {

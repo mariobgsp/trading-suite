@@ -32,7 +32,10 @@ const SAVED_PRESETS = [
   { key: "breakout", label: "Penembus 40 hari", filter: "breakout", sort: "breakout" },
 ];
 
-const state = { payload: null, failed: null, filter: "all", query: "", sort: "closest", preset: "ringkas" };
+const state = { payload: null, failed: null, filter: "all", query: "", sort: "closest", preset: "ringkas", limit: 100 };
+
+const PAGE_SIZE = 100; // rows per paint; full list (~hundreds) costs one big innerHTML otherwise
+let controlsTimer = 0;
 
 function visibleRows() {
   const p = state.payload;
@@ -138,14 +141,23 @@ function renderTable() {
   const showTech = state.preset === "teknikal";
   const showPerf = state.preset !== "ringkas";
   const rows = visibleRows();
+  const shown = rows.slice(0, state.limit);
+  const rest = rows.length - shown.length;
   const cols = showTech ? 10 : showPerf ? 7 : 6;
   setHTML(host, `<div class="tbl-scroll card" style="max-height:72vh;overflow:auto"><table class="tbl tbl-sticky" style="min-width:${showTech ? "960px" : showPerf ? "800px" : "640px"}">
     <thead><tr><th>Saham</th><th class="num">Harga (Rp)</th><th class="num" title="Perubahan harga pada sesi data, bukan pergerakan intraday.">Perubahan sesi</th>${showTech ? `<th class="num" title="Jarak harga tutup ke tertinggi 40 sesi; positif berarti sudah menembus.">Vs high 40 sesi</th><th class="num" title="Peringkat kekuatan relatif 0–100; syarat metode adalah 10% teratas.">RS</th><th class="num" title="Volatilitas realisasi 20 sesi dan ambang tenangnya.">Vol 20 sesi</th>` : ""}${showPerf ? `<th class="num" title="Median nilai transaksi harian selama 60 sesi terakhir, bukan nilai transaksi satu sesi.">Likuiditas 60 sesi</th>` : ""}<th style="text-align:center">Support / Resistance</th><th>Status</th><th>Periksa</th></tr></thead>
     <tbody class="mono" style="font-size:11px">
-      ${rows.map((r) => rowHtml(r, showTech, showPerf)).join("")}
+      ${shown.map((r) => rowHtml(r, showTech, showPerf)).join("")}
       ${rows.length === 0 ? `<tr><td colspan="${cols}" style="padding:32px 16px;text-align:center;font-size:13px;color:var(--text-faint)">Tidak ada saham yang lolos filter ini pada sesi data.</td></tr>` : ""}
     </tbody></table></div>
+    ${rest > 0 ? `<button type="button" class="btn" id="scan-more" style="margin-top:12px">Tampilkan ${Math.min(rest, PAGE_SIZE)} lagi (sisa ${idr(rest)})</button>` : ""}
     <p class="fine" style="margin-top:8px;max-width:90ch;font-size:11px">Support = ${esc(TERMS.support)}. Resistance = ${esc(TERMS.resistance)}. Angka ×N setelah harga level = sudah N kali harga berbalik arah di area itu dalam satu tahun terakhir.</p>`);
+  host.querySelector("#scan-more")?.addEventListener("click", () => {
+    state.limit += PAGE_SIZE;
+    renderTable();
+    // Host re-renders, dropping focus to <body>; keep keyboard users paging.
+    document.getElementById("scan-more")?.focus();
+  });
 }
 
 function renderControls() {
@@ -182,24 +194,32 @@ function renderControls() {
   if (q) {
     q.addEventListener("input", (ev) => {
       state.query = ev.target.value;
-      renderControls();
-      renderTable();
-      const q2 = document.getElementById("scan-q");
-      if (q2) {
-        q2.focus();
-        q2.setSelectionRange(q2.value.length, q2.value.length);
-      }
+      state.limit = PAGE_SIZE;
+      renderTable(); // cheap paint now; controls (counts) follow debounced
+      clearTimeout(controlsTimer);
+      const hadFocus = document.activeElement === q;
+      controlsTimer = setTimeout(() => {
+        renderControls();
+        // Rebuild drops focus onto <body>; hand it back only when the search had it.
+        const q2 = document.getElementById("scan-q");
+        if (q2 && hadFocus) {
+          q2.focus();
+          q2.setSelectionRange(q2.value.length, q2.value.length);
+        }
+      }, 200);
     });
   }
   const sort = document.getElementById("scan-sort");
   if (sort) sort.addEventListener("change", (ev) => {
     state.sort = ev.target.value;
+    state.limit = PAGE_SIZE;
     renderControls();
     renderTable();
   });
   host.querySelectorAll("[data-chip]").forEach((b) =>
     b.addEventListener("click", () => {
       state.filter = b.getAttribute("data-chip");
+      state.limit = PAGE_SIZE;
       renderControls();
       renderTable();
     }),
@@ -207,6 +227,7 @@ function renderControls() {
   host.querySelectorAll("[data-preset]").forEach((b) =>
     b.addEventListener("click", () => {
       state.preset = b.getAttribute("data-preset");
+      state.limit = PAGE_SIZE;
       renderControls();
       renderTable();
     }),
@@ -217,6 +238,7 @@ function renderControls() {
       if (it) {
         state.filter = it.filter;
         state.sort = it.sort;
+        state.limit = PAGE_SIZE;
         renderControls();
         renderTable();
       }

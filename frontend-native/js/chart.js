@@ -177,3 +177,18 @@ export function createEquityChart(el, curves, colors, opts = {}) {
     dispose: () => chart.remove(),
   };
 }
+
+/* lazy: defer heavy canvas work until the host scrolls into view. Runs fn once. */
+export function observeVisible(el, fn) {
+  if (typeof window === "undefined" || !("IntersectionObserver" in window)) {
+    fn();
+    return () => {};
+  }
+  const io = new IntersectionObserver((entries) => {
+    if (!entries.some((e) => e.isIntersecting)) return;
+    io.disconnect();
+    fn();
+  });
+  io.observe(el);
+  return () => io.disconnect();
+}

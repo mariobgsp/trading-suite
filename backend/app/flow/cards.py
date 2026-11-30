@@ -376,16 +376,13 @@ def cards(
 
 
 def _parameters() -> dict[str, Any]:
-    return {
-        "rsi": T.RSI_PERIOD,
-        "stoch": f"{T.STOCH_K},{T.STOCH_D}",
-        "supertrend": f"{T.SUPERTREND_ATR},{T.SUPERTREND_MULT}",
-        "ichimoku": f"{T.ICHIMOKU_TENKAN},{T.ICHIMOKU_KIJUN},{T.ICHIMOKU_SENKOU}",
-        "vwap": T.VWAP_WINDOW,
-        "ma_fast": T.MA_FAST,
-        "ma_slow": T.MA_SLOW,
-        "high_52w": T.HIGH_52W,
-        "lpm_ema": L.EMA_SPAN,
-        "lpm_lookback": L.DIRECTION_LOOKBACK,
-        "lpm_threshold": L.DIRECTION_THRESHOLD,
-    }
+    """Card parameter readout; constants live in `flow.technicals`."""
+    params = T.parameters()
+    params.update(
+        {
+            "lpm_ema": L.EMA_SPAN,
+            "lpm_lookback": L.DIRECTION_LOOKBACK,
+            "lpm_threshold": L.DIRECTION_THRESHOLD,
+        }
+    )
+    return params

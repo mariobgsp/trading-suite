@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from app.indicators import cmf
+from app.numbers import finite as _finite
 
 EMA_SPAN = 5
 DIRECTION_LOOKBACK = 5
@@ -201,11 +202,3 @@ def latest(frame: pd.DataFrame) -> dict[str, Any]:
         "score": round(score, 4) if score is not None else None,
         "available": score is not None,
     }
-
-
-def _finite(value: Any) -> float | None:
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return None
-    return f if math.isfinite(f) else None

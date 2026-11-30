@@ -19,25 +19,10 @@ from app.flow import lpm as L
 from app.flow import sources
 from app.flow import technicals as T
 from app.flow.model import FlowSeries, SourceInfo
+from app.numbers import num_list as _list
 
 log = logging.getLogger(__name__)
 JAKARTA = ZoneInfo("Asia/Jakarta")
-
-
-def _clean(value: Any, digits: int = 4) -> float | None:
-    try:
-        out = float(value)
-    except (TypeError, ValueError):
-        return None
-    if out != out or out in (float("inf"), float("-inf")):
-        return None
-    return round(out, digits)
-
-
-def _list(series: pd.Series | None, digits: int = 4) -> list[float | None]:
-    if series is None:
-        return []
-    return [_clean(value, digits) for value in series.tolist()]
 
 
 def series(
@@ -155,17 +140,13 @@ def _build_series(code: str, window: int, chosen: str) -> dict[str, Any]:
 
 
 def _parameters(window: int) -> dict[str, Any]:
-    return {
-        "window": window,
-        "rsi": T.RSI_PERIOD,
-        "stoch": f"{T.STOCH_K},{T.STOCH_D}",
-        "supertrend": f"{T.SUPERTREND_ATR},{T.SUPERTREND_MULT}",
-        "ichimoku": f"{T.ICHIMOKU_TENKAN},{T.ICHIMOKU_KIJUN},{T.ICHIMOKU_SENKOU}",
-        "vwap": T.VWAP_WINDOW,
-        "ma_fast": T.MA_FAST,
-        "ma_slow": T.MA_SLOW,
-        "high_52w": T.HIGH_52W,
-        "lpm_ema": L.EMA_SPAN,
-        "lpm_lookback": L.DIRECTION_LOOKBACK,
-        "lpm_threshold": L.DIRECTION_THRESHOLD,
-    }
+    """Series parameter readout; constants live in `flow.technicals`."""
+    params = T.parameters(window)
+    params.update(
+        {
+            "lpm_ema": L.EMA_SPAN,
+            "lpm_lookback": L.DIRECTION_LOOKBACK,
+            "lpm_threshold": L.DIRECTION_THRESHOLD,
+        }
+    )
+    return params

@@ -17,6 +17,8 @@ import numpy as np
 import pandas as pd
 
 from app.indicators import atr, cmf, mfi, rsi, sma, stochastic_oscillator, vwap
+from app.numbers import finite as _finite
+from app.numbers import round_num as _round
 
 RSI_PERIOD = 14
 STOCH_K = 14
@@ -32,25 +34,6 @@ MA_FAST = 20
 MA_SLOW = 50
 HIGH_52W = 252
 INTENSITY_WINDOW = 20
-
-
-def _finite(value: Any) -> float | None:
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return None
-    return f if math.isfinite(f) else None
-
-
-def _series_tail(series: pd.Series) -> float | None:
-    """Last finite value in a series, or None when the series has no value."""
-    if series is None or len(series) == 0:
-        return None
-    for value in reversed(series.tolist()):
-        out = _finite(value)
-        if out is not None:
-            return out
-    return None
 
 
 def _ensure_frame(df: pd.DataFrame) -> pd.DataFrame:
@@ -294,5 +277,26 @@ def latest(frame: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def _round(value: float | None, digits: int) -> float | None:
-    return None if value is None else round(value, digits)
+def parameters(window: int | None = None) -> dict[str, Any]:
+    """Shared parameter readout for the Flow card and series payloads.
+
+    The constants live here with the indicator math; the cards and the chart
+    series quote the same numbers. `window` leads the mapping when given so
+    the series payload keeps its key order.
+    """
+    params: dict[str, Any] = {}
+    if window is not None:
+        params["window"] = window
+    params.update(
+        {
+            "rsi": RSI_PERIOD,
+            "stoch": f"{STOCH_K},{STOCH_D}",
+            "supertrend": f"{SUPERTREND_ATR},{SUPERTREND_MULT}",
+            "ichimoku": f"{ICHIMOKU_TENKAN},{ICHIMOKU_KIJUN},{ICHIMOKU_SENKOU}",
+            "vwap": VWAP_WINDOW,
+            "ma_fast": MA_FAST,
+            "ma_slow": MA_SLOW,
+            "high_52w": HIGH_52W,
+        }
+    )
+    return params

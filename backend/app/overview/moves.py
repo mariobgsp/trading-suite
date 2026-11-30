@@ -17,6 +17,8 @@ from typing import Any
 
 import pandas as pd
 
+from app.numbers import round_num
+
 TOP_MOVERS = 8
 TOP_CONTRIBUTORS = 5
 # Below this the rescale factor would multiply noise (a sum of ±0.01`pp` on a
@@ -34,7 +36,7 @@ def _num(value: Any) -> float | None:
 
 
 def _round(value: float | None, digits: int = 2) -> float | None:
-    return None if value is None else round(value, digits)
+    return round_num(value, digits)
 
 
 def _lite(row: dict[str, Any], value: float | None = None) -> dict[str, Any]:

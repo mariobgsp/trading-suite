@@ -76,3 +76,6 @@ android/data/
 android/*.apk
 android/*.idsig
 android/debug.keystore
+
+# agent-generated scratch (untracked skills/sessions); never commit
+.opencode/

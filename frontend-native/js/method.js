@@ -743,7 +743,7 @@ export async function initMethod(root) {
     setHTML(root, `<p class="loading">Loading the method…</p>`);
     let card = null;
     try {
-      card = await api.getCached("/api/plan/method", { ttl: 60_000 });
+      card = await api.getCached("/api/plan/method", { ttl: 300_000 }); // same entry backtest.js caches: static study output
     } catch (e) {
       setHTML(
         root,

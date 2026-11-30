@@ -13,7 +13,8 @@ export function signalRefreshDone() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(REFRESH_EVENT));
 }
 
-const POLL_MS = 1_200;
+const POLL_START_MS = 2_000;
+const POLL_MAX_MS = 8_000;
 const MAX_POLL_MS = 25 * 60_000;
 
 function fmtLabel(job, running) {
@@ -27,13 +28,13 @@ function fmtLabel(job, running) {
 
 /** Wire every [data-refresh] cluster on the page. */
 export function initRefresh() {
-  document.querySelectorAll("[data-refresh]").forEach((root) => {
+  for (const root of document.querySelectorAll("[data-refresh]")) {
     const btn = root.querySelector("[data-refresh-btn]");
     const bar = root.querySelector("[data-refresh-bar]");
     const stopBtn = root.querySelector("[data-refresh-stop]");
     const flag = root.querySelector("[data-refresh-flag]");
     const err = root.querySelector("[data-refresh-err]");
-    if (!btn) return;
+    if (!btn) continue;
 
     let job = null;
     let stopped = false;
@@ -74,13 +75,16 @@ export function initRefresh() {
     };
 
     async function poll(id) {
+      let delay = POLL_START_MS;
       while (!stopped) {
-        await new Promise((r) => setTimeout(r, POLL_MS));
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(delay * 1.5, POLL_MAX_MS);
         if (stopped) return;
         if (Date.now() - startedAt > MAX_POLL_MS) {
           showError("the refresh did not finish in time");
           return;
         }
+        if (document.hidden) continue; // background tab: wait, don't burn polls
         try {
           job = await api.get(`/api/plan/refresh/${id}`);
           paint();
@@ -129,5 +133,5 @@ export function initRefresh() {
       stopped = true;
     });
     paint();
-  });
+  }
 }

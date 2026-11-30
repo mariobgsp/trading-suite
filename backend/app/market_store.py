@@ -30,11 +30,12 @@ a failed transaction aborts the snapshot.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import threading
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +140,9 @@ def _read_csv(path: Path) -> pd.DataFrame | None:
     )
     out = out.dropna(subset=["date", "close"])
     out = out[out["close"] > 0]
-    out = out.drop_duplicates(subset="date").sort_values("date")
+    # keep-first per-date dedupe, then chronological
+    # (stubs mistype the getitem chain as ndarray; runtime is DataFrame)
+    out = out[~out["date"].duplicated(keep="first")].sort_values("date")  # pyright: ignore[reportCallIssue, reportAttributeAccessIssue]
     if out.empty:
         return None
     return out
@@ -337,6 +340,113 @@ _PERIOD_DAYS = {
 }
 
 
+def read_histories(
+    tickers: Iterable[str],
+    period: str = "1y",
+    *,
+    db_path: Path | str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """The store's daily rows for many tickers with ONE shared read.
+
+    Same row shape as `read_history`; missing tickers are simply absent.
+    Batch counterpart to `read_history` — one `read_bars` pass instead of N
+    per-ticker round trips (each `read_history` opens two connections and
+    runs two queries).
+    """
+    codes = [str(c).strip().upper() for c in tickers]
+    if not codes:
+        return {}
+    # read_bars keys on the plain study code column; Yahoo symbols (.JK)
+    # resolve to the same rows.
+    plain = sorted({_plain_code(c) for c in codes if c})
+    if not plain:
+        return {}
+    frames = read_bars(plain, db_path=db_path)
+    if not frames:
+        return {}
+    days = _PERIOD_DAYS.get(period)
+    out: dict[str, list[dict[str, Any]]] = {}
+    for ticker, frame in frames.items():
+        if frame.empty or "date" not in frame.columns:
+            continue
+        if days is not None:
+            try:
+                cutoff = frame["date"].max() - pd.Timedelta(days=days)
+                frame = frame[frame["date"] >= cutoff]
+            except (TypeError, ValueError):
+                pass
+        rows: list[dict[str, Any]] = []
+        for row in frame.itertuples(index=False):
+            rows.append(
+                {
+                    "date": _iso_date(getattr(row, "date", None)),
+                    "open": _py(getattr(row, "open", None)),
+                    "high": _py(getattr(row, "high", None)),
+                    "low": _py(getattr(row, "low", None)),
+                    "close": _py(getattr(row, "close", None)),
+                    "volume": _py(getattr(row, "volume", None)),
+                }
+            )
+        if rows:
+            out[yahoo_symbol(ticker)] = rows
+    # Remap to every requested alias: BBCA and BBCA.JK resolve to the same
+    # rows, so both keys are present instead of one alias silently missing.
+    for code in codes:
+        if not code:
+            continue
+        yk = yahoo_symbol(code)
+        if yk in out and code not in out:
+            out[code] = out[yk]
+    return out
+
+
+def _plain_code(ticker: str) -> str:
+    """Inverse of `yahoo_symbol` for the store's plain-code column."""
+    t = str(ticker).strip().upper()
+    if t.endswith(".JK"):
+        return t[:-3]
+    return t
+
+
+def _iso_date(value: Any) -> Any:
+    """Back to the ISO day string the store path has always returned."""
+    try:
+        if value is None or (isinstance(value, float) and math.isnan(value)):
+            return None
+    except TypeError:
+        pass
+    if isinstance(value, pd.Timestamp):
+        try:
+            return value.date().isoformat()
+        except (TypeError, ValueError):
+            pass
+    if isinstance(value, datetime):
+        try:
+            return str(value.date())
+        except (TypeError, ValueError):
+            return str(value)
+    text = str(value)
+    return text[:10] if len(text) > 10 and text[4:5] == "-" else text
+
+
+def _py(value: Any) -> Any:
+    """numpy/NaN scalars back to plain JSON-friendly values (or None)."""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        return value
+    item = getattr(value, "item", None)
+    if callable(item):
+        try:
+            return item()
+        except (ValueError, TypeError, AttributeError):
+            return value
+    return value
+
+
 def read_history(
     ticker: str,
     period: str = "1y",
@@ -351,42 +461,7 @@ def read_history(
     """
     if not available(db_path):
         return []
-    snap = latest(db_path)
-    symbol = yahoo_symbol(ticker)
-    conn = _connect(db_path)
-    try:
-        latest_date = conn.execute(
-            "SELECT MAX(trade_date) FROM bars WHERE yahoo_symbol = ?", (symbol,)
-        ).fetchone()[0]
-        if not latest_date:
-            return []
-        params: list[Any] = [symbol]
-        sql = (
-            "SELECT trade_date AS date, open, high, low, close, volume FROM bars "
-            "WHERE yahoo_symbol = ?"
-        )
-        days = _PERIOD_DAYS.get(period)
-        if days is not None:
-            cutoff = (date.fromisoformat(latest_date) - timedelta(days=days)).isoformat()
-            sql += " AND trade_date >= ?"
-            params.append(cutoff)
-        sql += " ORDER BY trade_date"
-        rows = conn.execute(sql, params).fetchall()
-    except (sqlite3.Error, ValueError):
-        return []
-    finally:
-        conn.close()
-    return [
-        {
-            "date": row["date"],
-            "open": row["open"],
-            "high": row["high"],
-            "low": row["low"],
-            "close": row["close"],
-            "volume": row["volume"],
-        }
-        for row in rows
-    ]
+    return read_histories([ticker], period, db_path=db_path).get(yahoo_symbol(ticker), [])
 
 
 def issue_counts(db_path: Path | str | None = None) -> dict[str, Any]:

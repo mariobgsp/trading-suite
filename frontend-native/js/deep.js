@@ -12,7 +12,7 @@
 import { api } from "./api.js";
 import { esc, idr, pctRaw, setHTML, fmtIdrShort } from "./format.js";
 import { GATE_LABEL } from "./format.js";
-import { createCandleChart } from "./chart.js";
+import { createCandleChart, observeVisible } from "./chart.js";
 import { flowSvg } from "./flow.js";
 
 const PERIODS = [["3mo", "3 bln"], ["6mo", "6 bln"], ["1y", "1 thn"], ["2y", "2 thn"]];
@@ -390,7 +390,14 @@ export async function initDeep(root) {
       void loadHistory(b.getAttribute("data-period"));
     }),
   );
-  void loadHistory("1y");
+  // Chart is below the verdict panels: fetch + paint only when scrolled into
+  // view. Period-tab clicks still load eagerly (explicit user request).
+  if (chartHost) {
+    observeVisible(chartHost, () => {
+      // A period-tab click already started a load: don't override it.
+      if (chartHost.isConnected && chartSeq === 0) void loadHistory("1y");
+    });
+  }
 
   /* patterns */
   const patHost = body.querySelector("#deep-patterns");

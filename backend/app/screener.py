@@ -14,6 +14,7 @@ The ticker universe comes from bot-trading-simulator/config/tickers.py
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -25,6 +26,8 @@ import pandas as pd
 from app.indicators import history_to_frame
 from app.market import fetch_history
 from config.tickers import get_yf_tickers
+
+logger = logging.getLogger(__name__)
 
 # Cached from the canonical 900+ universe
 _TICKER_CACHE: dict[str, list[str]] = {}
@@ -331,6 +334,17 @@ def ma_squeeze_score(
     }
 
 
+def _scan_cache_key(
+    tickers: list[str], mode: str, ma_squeeze: bool, suspended: set[str], limit: int | None
+) -> str:
+    from app import computed_cache as _cc
+
+    susp_hash = ",".join(sorted(suspended))
+    return _cc.make_key(
+        "screener", "v1", mode, ma_squeeze, limit, len(tickers), ",".join(tickers), susp_hash
+    )
+
+
 def run_universe_scan(
     tickers: list[str],
     on_ticker: Callable[[dict[str, Any]], None] | None = None,
@@ -338,6 +352,7 @@ def run_universe_scan(
     ma_squeeze: bool = False,
     mode: str = "behavior",
     excluded: set[str] | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Scan the universe with throttled yfinance calls.
 
@@ -367,9 +382,12 @@ def run_universe_scan(
         except Exception:  # noqa: BLE001 — filter is best-effort, never break the scan
             suspended_set = set()
 
-    def _scan_one(i: int, ticker: str) -> dict[str, Any]:
+    def _scan_one(i: int, ticker: str, history: list[dict[str, Any]]) -> dict[str, Any]:
         try:
-            history = fetch_history(ticker, period="2y", interval="1d")
+            if not history:
+                # Batch miss (or batch failure): per-ticker fallback for this
+                # ticker only, keeping the scan parallel.
+                history = fetch_history(ticker, period="2y", interval="1d", force=force)
             if not history:
                 raise ValueError("empty history")
             avg_price = _avg_price(history)
@@ -393,11 +411,44 @@ def run_universe_scan(
         ) as exc:
             return {"ticker": ticker, "error": str(exc)[:120]}
 
-    # Parallel fetch+compute (cache-deduped via fetch_history SWR); results
-    # stream per-ticker as each completes so SSE progress still ticks live.
+    # One batch universe fetch (one yf.download per ~100 symbols via
+    # fetch_histories) instead of one fetch_history call per ticker; scoring
+    # stays parallel so SSE progress still ticks live.
     tickers = [t for t in tickers if t.upper() not in suspended_set]
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futs = {pool.submit(_scan_one, i, t): (i, t) for i, t in enumerate(tickers)}
+    try:
+        from app.market import fetch_histories as _fetch_histories
+        from app.market import normalize_ticker as _normalize
+
+        _histories = _fetch_histories(tickers, period="2y", interval="1d", force=force)
+    except Exception as exc:  # noqa: BLE001 - fall back to per-ticker fetch
+        logger.debug("screener batch fetch failed, falling back: %s", exc)
+        _histories = {}
+        _normalize = None  # type: ignore[assignment]
+    # Hot-path cache: repeat scans (tab switches, SSE reconnects) replay the
+    # last result instead of re-hitting yfinance. TTL follows the screener
+    # policy in app.cache (30s); refresh bypasses via force on fetch_history.
+    # Throttled to 4 workers — 8-wide bursts trip yfinance rate limits.
+    cache_key = _scan_cache_key(tickers, mode, ma_squeeze, suspended_set, max_tickers)
+    try:
+        from app import cache as _cache
+        from app import computed_cache as _cc
+
+        if on_ticker is None and not force:
+            cached = _cc.read(cache_key, _cache.ttl_for("screener:"))
+            if cached is not None:
+                return cached[0]
+    except Exception as exc:  # noqa: BLE001 - cache is best-effort, never break scan
+        logger.debug("screener scan-cache read skipped: %s", exc)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {
+            pool.submit(
+                _scan_one,
+                i,
+                t,
+                _histories.get(_normalize(t), []) if _normalize else [],
+            ): (i, t)
+            for i, t in enumerate(tickers)
+        }
         for fut in as_completed(futs):
             i, ticker = futs[fut]
             try:
@@ -412,7 +463,17 @@ def run_universe_scan(
                 on_ticker({**res, "progress": i + 1, "total": len(tickers)})
 
     results.sort(key=lambda r: r.get("score", 0), reverse=True)
-    return {"results": results, "errors": failures, "scanned": len(results) + len(failures)}
+    outcome = {"results": results, "errors": failures, "scanned": len(results) + len(failures)}
+    # Partial failures are transient (empty history, rate limits) — don't let
+    # them pin the error list in cache for the full TTL; recompute next time.
+    if not failures:
+        try:
+            from app import computed_cache as _cc2
+
+            _cc2.write(cache_key, outcome)
+        except Exception as exc:  # noqa: BLE001 - cache is best-effort
+            logger.debug("screener scan-cache write skipped: %s", exc)
+    return outcome
 
 
 def _avg_price(history: list[dict[str, Any]]) -> float | None:
@@ -611,7 +672,7 @@ def vault_signal(
 def bull_divergence_scan(
     history: list[dict[str, Any]],
     ticker: str,
-    avg_price_idr: float | None = None,  # noqa: ARG001 — parity with other scanners
+    avg_price_idr: float | None = None,
 ) -> dict[str, Any]:
     """Detect bullish divergence: price makes lower low, RSI makes higher low.
 

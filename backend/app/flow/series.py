@@ -91,9 +91,7 @@ def _build_series(code: str, window: int, chosen: str) -> dict[str, Any]:
     if chosen == "stockbit":
         broker_series, broker_meta = sources.broker_series(code, days=min(window, 90))
         if broker_series is not None:
-            warnings.append(
-                "Stockbit broker flow is a top-3 net-lot proxy, not vendor LPM"
-            )
+            warnings.append("Stockbit broker flow is a top-3 net-lot proxy, not vendor LPM")
         else:
             warnings.append(str(broker_meta.get("warning") or "Stockbit broker flow unavailable"))
 

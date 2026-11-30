@@ -63,7 +63,7 @@ async def scan(
     """One-shot universe scan (blocking; use /scan/stream for progress)."""
     universe = get_ticker_universe()[:limit]
     outcome = await asyncio.to_thread(
-        run_universe_scan, universe, None, max_tickers=limit, mode=mode
+        run_universe_scan, universe, None, max_tickers=limit, mode=mode, force=force
     )
     return {
         "mode": mode,
@@ -107,7 +107,7 @@ async def _event_source(mode: str, limit: int, force: bool):
     yield _emit({"event": "info", "mode": mode, "total": len(universe)})
 
     outcome = await asyncio.to_thread(
-        run_universe_scan, universe, None, max_tickers=limit, mode=mode
+        run_universe_scan, universe, None, max_tickers=limit, mode=mode, force=force
     )
 
     for res in outcome["results"]:

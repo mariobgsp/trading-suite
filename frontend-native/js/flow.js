@@ -8,7 +8,7 @@
 import { api } from "./api.js";
 import { esc, setHTML, fmtIdr, fmtNum, fmtPct } from "./format.js";
 import { REFRESH_EVENT } from "./refresh.js";
-import { createCandleChart } from "./chart.js";
+import { createCandleChart, observeVisible } from "./chart.js";
 import { renderInvestCase } from "./invest.js";
 
 const FLOW_TTL = 120_000;
@@ -224,7 +224,10 @@ function renderDetail() {
     <div id="flow-invest"></div>`);
   const el = host.querySelector("#flow-candles");
   if (el && state.history.length) {
-    candleHandle = createCandleChart(el, state.history, { height: 320, showVolume: true });
+    observeVisible(el, () => {
+      if (!el.isConnected || !state.history.length) return;
+      candleHandle = createCandleChart(el, state.history, { height: 320, showVolume: true });
+    });
   }
   const vhost = host.querySelector("#flow-validation");
   if (vhost) {
@@ -290,15 +293,14 @@ async function loadDetail() {
   state.report = null;
   state.reportError = null;
   renderDetail();
-  try {
-    state.series = await api.getCached(`/api/flow/${state.selected}?days=120`, { ttl: FLOW_TTL });
-  } catch (e) {
-    state.detailError = e instanceof Error ? e.message : String(e);
-  }
-  try {
-    const h = await api.getCached(`/api/market/history/${state.selected}?period=1y`, { ttl: FLOW_TTL });
-    state.history = h.history ?? [];
-  } catch { state.history = []; }
+  // Series + history are independent: fetch together, not one after another.
+  const [seriesR, histR] = await Promise.allSettled([
+    api.getCached(`/api/flow/${state.selected}?days=120`, { ttl: FLOW_TTL }),
+    api.getCached(`/api/market/history/${state.selected}?period=1y`, { ttl: FLOW_TTL }),
+  ]);
+  if (seriesR.status === "fulfilled") state.series = seriesR.value;
+  else state.detailError = seriesR.reason instanceof Error ? seriesR.reason.message : String(seriesR.reason);
+  state.history = histR.status === "fulfilled" ? (histR.value.history ?? []) : [];
   renderDetail();
 }
 

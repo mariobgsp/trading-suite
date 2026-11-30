@@ -67,18 +67,14 @@ def build_movers(joined: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     ordered = sorted(rows, key=lambda row: _num(row["change_pct"]) or 0.0, reverse=True)
     gainers = [row for row in ordered if (_num(row["change_pct"]) or 0.0) > 0][:TOP_MOVERS]
-    losers = [
-        row for row in reversed(ordered) if (_num(row["change_pct"]) or 0.0) < 0
-    ][:TOP_MOVERS]
+    losers = [row for row in reversed(ordered) if (_num(row["change_pct"]) or 0.0) < 0][:TOP_MOVERS]
 
     valued = [
         _lite(row, (_num(row["price"]) or 0.0) * (_num(row.get("volume")) or 0.0))
         for row in rows
         if (_num(row.get("volume")) or 0.0) > 0
     ]
-    most_active = sorted(valued, key=lambda row: row["value"] or 0.0, reverse=True)[
-        :TOP_MOVERS
-    ]
+    most_active = sorted(valued, key=lambda row: row["value"] or 0.0, reverse=True)[:TOP_MOVERS]
 
     return {
         "available": bool(rows),
@@ -114,9 +110,7 @@ def build_sector_day(joined: list[dict[str, Any]]) -> dict[str, Any]:
             {
                 "sector": sector,
                 "members": len(members),
-                "avg_change_pct": _round(
-                    sum(change for _, change in members) / len(members)
-                ),
+                "avg_change_pct": _round(sum(change for _, change in members) / len(members)),
                 "up": up,
                 "down": down,
                 "flat": len(members) - up - down,
@@ -130,9 +124,7 @@ def build_sector_day(joined: list[dict[str, Any]]) -> dict[str, Any]:
         )
 
     out.sort(
-        key=lambda row: (
-            row["avg_change_pct"] if row["avg_change_pct"] is not None else -999.0
-        ),
+        key=lambda row: row["avg_change_pct"] if row["avg_change_pct"] is not None else -999.0,
         reverse=True,
     )
     return {"available": bool(out), "reason": None if out else "no_sector_rows", "sectors": out}
@@ -152,7 +144,7 @@ def build_index_contribution(
     uncalibrated model sum is published beside the factor, so the rescale is
     checkable instead of invisible.
     """
-    ihsg = ((market or {}).get("ihsg") or {})
+    ihsg = (market or {}).get("ihsg") or {}
     actual = _num(ihsg.get("change_pct"))
 
     weighted = [
@@ -174,8 +166,7 @@ def build_index_contribution(
 
     total = sum(cap for _, _, cap in weighted)
     modelled = [
-        (ticker, change, cap / total, change * (cap / total))
-        for ticker, change, cap in weighted
+        (ticker, change, cap / total, change * (cap / total)) for ticker, change, cap in weighted
     ]
     model_sum = sum(model for _, _, _, model in modelled)
 
@@ -258,9 +249,7 @@ def build(inputs: dict[str, Any], market: dict[str, Any]) -> dict[str, Any]:
     """Every move-derived block for the snapshot, in one call."""
     joined = inputs.get("joined") or []
     quote = (
-        inputs.get("benchmark_quote")
-        if isinstance(inputs.get("benchmark_quote"), dict)
-        else None
+        inputs.get("benchmark_quote") if isinstance(inputs.get("benchmark_quote"), dict) else None
     )
     return {
         "movers": build_movers(joined),

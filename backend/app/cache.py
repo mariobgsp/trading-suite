@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from app import db
 
@@ -126,7 +126,7 @@ def serve(
     # No cache or forced: blocking fetch
     try:
         result = fetcher()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         stale = db.get(key)
         if stale is not None:
             logger.warning("cache serve %s fetch failed, serving stale: %s", key, exc)
@@ -158,7 +158,7 @@ def warm_universe(
     tickers: list[str],
     period: str = "2y",
     interval: str = "1d",
-    workers: int = 8,
+    workers: int = 4,
 ) -> None:
     """Background-warm the universe history cache in parallel, deduped.
 
@@ -175,24 +175,27 @@ def warm_universe(
 
     def _run() -> None:
         try:
-            from app.market import fetch_history
+            from app.market import fetch_histories, normalize_ticker
 
-            done = skipped = failed = 0
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = {}
-                for t in tickers:
-                    key = f"hist:{t}.JK:{period}:{interval}" if not t.startswith("^") and ".JK" not in t else f"hist:{t}:{period}:{interval}"
-                    if db.get_fresh(key, ttl_for(key)) is not None:
-                        skipped += 1
-                        continue
-                    futs[pool.submit(fetch_history, t, period, interval, False)] = t
-                for fut in as_completed(futs):
-                    try:
-                        fut.result()
-                        done += 1
-                    except Exception as exc:  # noqa: BLE001
-                        failed += 1
-                        logger.warning("warm %s failed: %s", futs[fut], exc)
+            missing: list[str] = []
+            skipped = 0
+            for t in tickers:
+                key = f"hist:{normalize_ticker(t)}:{period}:{interval}"
+                if db.get_fresh(key, ttl_for(key)) is not None:
+                    skipped += 1
+                    continue
+                missing.append(t)
+            done = failed = 0
+            if missing:
+                # One yf.download per ~100 symbols instead of one call per
+                # ticker; misses fall back per-ticker inside fetch_histories.
+                try:
+                    out = fetch_histories(missing, period, interval, max_workers=workers)
+                    done = sum(1 for t in missing if normalize_ticker(t) in out)
+                    failed = len(missing) - done
+                except Exception as exc:  # noqa: BLE001
+                    failed = len(missing)
+                    logger.warning("universe warm batch failed: %s", exc)
             logger.info(
                 "universe warm: %d fetched, %d skipped, %d failed",
                 done,

@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from core.indicators import (
@@ -27,6 +28,17 @@ from core.indicators import (
     stochastic_oscillator,
     vwap,
 )
+
+
+def _clean_series(s: pd.Series) -> list[Any]:
+    """Round a float series to 4dp, mapping NaN/None/inf to None (vectorized)."""
+    num = pd.to_numeric(s, errors="coerce")
+    if not isinstance(num, pd.Series):
+        return [None] * len(s)
+    arr = np.array(num, dtype=float, copy=True)
+    mask = ~np.isfinite(arr)
+    arr[~mask] = np.round(arr[~mask], 4)
+    return [None if m else float(v) for v, m in zip(arr.tolist(), mask.tolist())]
 
 
 def history_to_frame(history: list[dict[str, Any]]) -> pd.DataFrame:
@@ -70,21 +82,11 @@ def compute_indicators(history: list[dict[str, Any]]) -> dict[str, Any]:
         try:
             s = fn(df)
             if isinstance(s, pd.Series):
-                out[name] = [
-                    None
-                    if (v is None or (isinstance(v, float) and math.isnan(v)))
-                    else round(float(v), 4)
-                    for v in s
-                ]
+                out[name] = _clean_series(s)
             elif isinstance(s, tuple):
                 for i, part in enumerate(s):
                     if isinstance(part, pd.Series):
-                        out[f"{name}_{i}"] = [
-                            None
-                            if (v is None or (isinstance(v, float) and math.isnan(v)))
-                            else round(float(v), 4)
-                            for v in part
-                        ]
+                        out[f"{name}_{i}"] = _clean_series(part)
         except Exception:  # noqa: BLE001 - one indicator failing must not kill the bundle
             out[name] = [None] * len(df)
 

@@ -11,7 +11,9 @@ Downloads daily OHLCV data for IHSG tickers with:
 
 from __future__ import annotations
 
+import concurrent.futures
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -23,14 +25,30 @@ from config.settings import (
     DEFAULT_PERIOD,
     INTER_REQUEST_DELAY,
     MAX_RETRIES,
-    RATE_LIMIT_BATCH_SIZE,
-    RATE_LIMIT_PAUSE_SECONDS,
     RETRY_BASE_WAIT,
 )
 from core.data_cleaner import DataCleaner
 from core.database import ParquetStore
 
 logger = logging.getLogger(__name__)
+
+# Shared start-spacing so parallel workers never exceed the old serial
+# upstream rate (one request per INTER_REQUEST_DELAY); transfers overlap.
+_ingest_lock = threading.Lock()
+_last_start_ts = 0.0
+
+
+def _ingest_throttle() -> None:
+    """Space out download starts across workers (same pattern as app.market)."""
+    global _last_start_ts
+    with _ingest_lock:
+        now = time.time()
+        wait = INTER_REQUEST_DELAY - (now - _last_start_ts)
+        # Reserve the next slot before sleeping so parallel workers queue
+        # behind each other instead of waking together.
+        _last_start_ts = now + wait if wait > 0 else now
+    if wait > 0:
+        time.sleep(wait)
 
 
 @dataclass
@@ -183,9 +201,9 @@ class DataIngestor:
         period: str = DEFAULT_PERIOD,
         interval: str = DEFAULT_INTERVAL,
         resume: bool = True,
+        max_workers: int = 4,
     ) -> IngestionResult:
-        """
-        Download OHLCV data for all tickers with rate-limiting.
+        """Download OHLCV data for all tickers with rate-limiting.
 
         Parameters
         ----------
@@ -197,6 +215,10 @@ class DataIngestor:
             Data interval.
         resume : bool
             If True, skip tickers that already have data in the store.
+        max_workers : int
+            Parallel download workers (transfers overlap; starts stay spaced
+            by INTER_REQUEST_DELAY via the shared throttle, so the upstream
+            rate never exceeds the old serial one).
 
         Returns
         -------
@@ -207,16 +229,16 @@ class DataIngestor:
         total = len(tickers)
 
         logger.info(
-            "Starting batch ingestion: %d tickers, period=%s, resume=%s",
-            total, period, resume,
+            "Starting batch ingestion: %d tickers, period=%s, resume=%s, workers=%d",
+            total, period, resume, max_workers,
         )
 
         start_time = time.time()
 
+        # ── Resume: skip if data already exists (cheap stat, serial) ────
+        pending: list[str] = []
         for i, ticker in enumerate(tickers, start=1):
             clean_code = ticker.replace(".JK", "").upper()
-
-            # ── Resume: skip if data already exists ───────────────────
             if resume and self._store.exists(clean_code):
                 last_date = self._store.get_last_date(clean_code)
                 logger.debug(
@@ -226,31 +248,27 @@ class DataIngestor:
                 )
                 result.skipped += 1
                 continue
+            pending.append(clean_code)
 
-            # ── Batch pause ───────────────────────────────────────────
-            if (i - 1) > 0 and (i - 1) % RATE_LIMIT_BATCH_SIZE == 0:
-                logger.info(
-                    "Batch pause: sleeping %.0fs after %d tickers...",
-                    RATE_LIMIT_PAUSE_SECONDS, i - 1,
-                )
-                time.sleep(RATE_LIMIT_PAUSE_SECONDS)
+        # ── Parallel download (order-preserving; download_ticker never raises)
+        workers = max(1, min(max_workers, len(pending))) if pending else 1
 
-            # ── Download ──────────────────────────────────────────────
-            logger.info("[%d/%d] Downloading %s...", i, total, clean_code)
-            success = self.download_ticker(clean_code, period=period, interval=interval)
+        def _one(clean_code: str) -> tuple[str, bool]:
+            _ingest_throttle()
+            return clean_code, self.download_ticker(clean_code, period=period, interval=interval)
 
-            if success:
-                result.success += 1
-            else:
-                result.failed += 1
-                result.errors.append({
-                    "ticker": clean_code,
-                    "reason": "Download failed or returned empty data",
-                })
-
-            # ── Inter-request delay ───────────────────────────────────
-            if i < total:
-                time.sleep(INTER_REQUEST_DELAY)
+        if pending:
+            logger.info("Downloading %d tickers with %d workers...", len(pending), workers)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                for clean_code, success in pool.map(_one, pending):
+                    if success:
+                        result.success += 1
+                    else:
+                        result.failed += 1
+                        result.errors.append({
+                            "ticker": clean_code,
+                            "reason": "Download failed or returned empty data",
+                        })
 
         elapsed = time.time() - start_time
         logger.info(

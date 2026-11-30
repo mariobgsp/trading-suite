@@ -86,7 +86,9 @@ def _throttle() -> None:
     with _lock:
         now = time.time()
         wait = _MIN_REQUEST_INTERVAL - (now - _last_request_ts)
-        _last_request_ts = now
+        # Reserve the next slot before sleeping so parallel workers queue
+        # behind each other instead of waking together.
+        _last_request_ts = now + wait if wait > 0 else now
     if wait > 0:
         time.sleep(wait)
 
@@ -211,8 +213,8 @@ def _fetch_quote_upstream(normalized: str, cache_key: str) -> dict[str, Any] | N
         # remember failure so repeated lookups of dead symbols are instant
         try:
             db.set(f"neg:{cache_key}", True)
-        except Exception:  # noqa: BLE001 - negative-cache write must never break
-            pass
+        except Exception as exc:  # noqa: BLE001 - negative-cache write must never break
+            logger.debug("neg-cache write failed for %s: %s", normalized, exc)
         return db.get(cache_key)  # stale fallback
 
 
@@ -275,10 +277,224 @@ def fetch_history(
             return fresh
         stale = db.get(cache_key)
         if stale is not None:
-            _spawn_refresh(cache_key, lambda: _fetch_history_upstream(normalized, period, interval, cache_key))
+            _spawn_refresh(
+                cache_key, lambda: _fetch_history_upstream(normalized, period, interval, cache_key)
+            )
             return stale
 
     return _fetch_history_upstream(normalized, period, interval, cache_key)
+
+
+def _records_from_frame(df: Any) -> list[dict[str, Any]]:
+    """Normalize one yfinance frame to the history record shape (oldest first)."""
+    df = df.reset_index()
+    df = df.dropna(subset=["Open", "High", "Low", "Close"])
+    # itertuples is ~10x faster than iterrows here (no per-row Series).
+    # Volume is optional (^JKSE/forex frames lack it) — probe first, default 0.
+    cols = {c: df.columns.get_loc(c) for c in ("Open", "High", "Low", "Close")}
+    vol_idx = df.columns.get_loc("Volume") if "Volume" in df.columns else None
+    records = []
+    append = records.append
+    for row in df.itertuples(index=False, name=None):
+        vol = _round(row[vol_idx]) or 0 if vol_idx is not None else 0
+        append(
+            {
+                "date": _fmt_date(row[0]),
+                "open": _round(row[cols["Open"]]),
+                "high": _round(row[cols["High"]]),
+                "low": _round(row[cols["Low"]]),
+                "close": _round(row[cols["Close"]]),
+                "volume": vol,
+            }
+        )
+    return records
+
+
+def _split_batch_frame(raw: Any, symbols: list[str]) -> dict[str, Any]:
+    """Split a multi-ticker yf.download frame into one frame per symbol.
+
+    Single-ticker downloads come back flat; multi-ticker ones nest the
+    symbol on one MultiIndex level (field-first or ticker-first by version).
+    """
+    if raw is None or getattr(raw, "empty", True):
+        return {}
+    if not isinstance(getattr(raw, "columns", None), pd.MultiIndex):
+        # Single-symbol chunk: flat frame belongs to that symbol. A degraded
+        # multi-symbol download can also come back flat — attributing it to
+        # symbols[0] would misattribute data, so let the per-ticker fallback
+        # fill each symbol instead.
+        return {symbols[0]: raw} if len(symbols) == 1 and symbols else {}
+    cols = raw.columns
+    lvl0 = [str(c) for c in cols.get_level_values(0)]
+    lvl1 = [str(c) for c in cols.get_level_values(1)]
+    out: dict[str, Any] = {}
+    for sym in symbols:
+        if sym in lvl1:
+            out[sym] = raw.xs(sym, axis=1, level=1)
+        elif sym in lvl0:
+            out[sym] = raw.xs(sym, axis=1, level=0)
+    return out
+
+
+def _fetch_histories_fallback(
+    symbols: list[str],
+    period: str,
+    interval: str,
+    out: dict[str, list[dict[str, Any]]],
+    max_workers: int,
+) -> None:
+    """Per-ticker fill for batch misses — one bad symbol never zeroes the rest."""
+    todo = [s for s in symbols if s not in out]
+    if not todo:
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(todo))) as pool:
+        futs = {
+            pool.submit(
+                _fetch_history_upstream, s, period, interval, f"hist:{s}:{period}:{interval}"
+            ): s
+            for s in todo
+        }
+        for fut in concurrent.futures.as_completed(futs):
+            try:
+                recs = fut.result()
+            except Exception:  # noqa: BLE001 - single-ticker failure stays local
+                recs = []
+            if recs:
+                out[futs[fut]] = recs
+
+
+def _fetch_history_chunk(
+    chunk: list[str],
+    period: str,
+    interval: str,
+    out: dict[str, list[dict[str, Any]]],
+    max_workers: int,
+) -> None:
+    """One throttled `yf.download` for ~100 symbols, split + cached per ticker."""
+    try:
+        _throttle()
+        try:
+            raw = yf.download(
+                " ".join(chunk),
+                period=period,
+                interval=interval,
+                auto_adjust=True,
+                progress=False,
+                threads=False,
+            )
+        except _UPSTREAM_ERROR_TYPES as exc:
+            raise UpstreamDataError(str(exc)) from exc
+        for sym, frame in _split_batch_frame(raw, chunk).items():
+            cache_key = f"hist:{sym}:{period}:{interval}"
+            try:
+                records = _records_from_frame(frame)
+            except Exception as exc:  # noqa: BLE001 - malformed frame stays local
+                logger.debug("batch records failed for %s: %s", sym, exc)
+                records = []
+            if records:
+                db.set(cache_key, records)
+                out[sym] = records
+                continue
+            try:
+                db.set(f"neg:{cache_key}", True)
+            except Exception as exc:  # noqa: BLE001 - negative-cache write must never break
+                logger.debug("neg-cache write failed for %s: %s", sym, exc)
+            if sym not in out:
+                cached = db.get(cache_key)
+                if cached is not None:
+                    out[sym] = cached
+        if len(chunk) > 1:
+            # Partial batch (delisted names come back empty): per-ticker fill.
+            _fetch_histories_fallback(chunk, period, interval, out, max_workers)
+    except UpstreamDataError as exc:
+        logger.warning("batch history fetch failed for %d symbols: %s", len(chunk), exc)
+        _fetch_histories_fallback(chunk, period, interval, out, max_workers)
+
+
+def _refresh_histories_batch(
+    symbols: list[str],
+    period: str,
+    interval: str,
+    max_workers: int,
+) -> None:
+    """Background batch refresh for stale symbols (SWR: served stale already)."""
+    discard: dict[str, list[dict[str, Any]]] = {}
+    for i in range(0, len(symbols), 100):
+        try:
+            _fetch_history_chunk(symbols[i : i + 100], period, interval, discard, max_workers)
+        except Exception as exc:  # noqa: BLE001 - background refresh never raises
+            logger.debug("batch refresh failed: %s", exc)
+
+
+def fetch_histories(
+    tickers: list[str],
+    period: str = "1y",
+    interval: str = "1d",
+    force: bool = False,
+    max_workers: int = 8,
+) -> dict[str, list[dict[str, Any]]]:
+    """Fetch OHLCV history for many tickers with ONE yfinance call per chunk.
+
+    Same record shape and SWR semantics as `fetch_history`, but the cache/store
+    misses go out as a single `yf.download("A B C")` per ~100 symbols instead
+    of one HTTP call per ticker (the N+1 that made universe warms take 900x).
+    A failed batch falls back to the per-ticker path for the misses, so one
+    bad symbol never zeroes the rest.
+    """
+    dedup: dict[str, str] = {}
+    for t in tickers:
+        n = normalize_ticker(t)
+        if n and n not in dedup:
+            dedup[n] = t
+    if not dedup:
+        return {}
+    symbols = sorted(dedup)
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    if interval == "1d" and not force:
+        try:
+            for sym, rows in market_store.read_histories(symbols, period).items():
+                if rows:
+                    out[sym] = rows
+        except Exception as exc:  # noqa: BLE001 - a broken store must fall back, not 500
+            logger.debug("store batch read failed, falling back: %s", exc)
+    pending = [s for s in symbols if s not in out]
+    if not pending:
+        return out
+    if not force:
+        still_pending: list[str] = []
+        stale_syms: list[str] = []
+        for sym in pending:
+            cache_key = f"hist:{sym}:{period}:{interval}"
+            if db.get_fresh(f"neg:{cache_key}", NEGATIVE_CACHE_TTL) is not None:
+                continue
+            fresh = db.get_fresh(cache_key, YFINANCE_HISTORY_CACHE_TTL_SECONDS)
+            if fresh is not None:
+                out[sym] = fresh
+                continue
+            stale = db.get(cache_key)
+            if stale is not None:
+                out[sym] = stale
+                stale_syms.append(sym)
+                continue
+            still_pending.append(sym)
+        if stale_syms:
+            # One batch refresh for all stale symbols — not one upstream
+            # call per ticker.
+            _spawn_refresh(
+                f"hist:batch:{period}:{interval}",
+                lambda syms=list(stale_syms): _refresh_histories_batch(
+                    syms, period, interval, max_workers
+                ),
+            )
+        pending = still_pending
+    if not pending:
+        return out
+
+    # One upstream call per chunk of ~100 symbols (URL-length bound), one throttle each.
+    for i in range(0, len(pending), 100):
+        _fetch_history_chunk(pending[i : i + 100], period, interval, out, max_workers)
+    return out
 
 
 def _fetch_history_upstream(
@@ -300,33 +516,21 @@ def _fetch_history_upstream(
         if raw is None or raw.empty:
             try:
                 db.set(f"neg:{cache_key}", True)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - negative-cache write must never break
+                logger.debug("neg-cache write failed for %s: %s", normalized, exc)
             return db.get(cache_key) or []
         df = raw
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
-        df = df.reset_index()
-        df = df.dropna(subset=["Open", "High", "Low", "Close"])
-        records = [
-            {
-                "date": _fmt_date(row.iloc[0]),
-                "open": _round(row.get("Open")),
-                "high": _round(row.get("High")),
-                "low": _round(row.get("Low")),
-                "close": _round(row.get("Close")),
-                "volume": _round(row.get("Volume")) or 0,
-            }
-            for _, row in df.iterrows()
-        ]
+        records = _records_from_frame(df)
         db.set(cache_key, records)
         return records
     except UpstreamDataError as exc:
         logger.warning("history fetch failed for %s: %s", normalized, exc)
         try:
             db.set(f"neg:{cache_key}", True)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as neg_exc:  # noqa: BLE001 - negative-cache write must never break
+            logger.debug("neg-cache write failed for %s: %s", normalized, neg_exc)
         return db.get(cache_key) or []
 
 

@@ -1,8 +1,9 @@
-"""FastAPI application: merged IDX trading platform backend.
+"""FastAPI application: the IDX scanner, plan and deep dive.
 
-Consolidates the six source repos' Python logic into one service:
-market data, indicators, backtesting, screener, bandarmology validator,
-sentiment news radar, FIFO portfolio, market regime, and Stockbit feeds.
+The service is the three tabs' backend: market data, the plan/scanner
+pipeline, the invest case, Flow, and the measured backtest. The six-repo
+consolidation's unused surfaces are gone; the routes that remain are the ones
+the frontend calls.
 """
 
 from __future__ import annotations
@@ -19,18 +20,10 @@ from app.routers import (  # pyright: ignore[reportAttributeAccessIssue]
     backtest,
     case,
     flow,
-    intel,
     market,
-    overview,
     paper,
     plan,
-    portfolio,
-    regime,
     scanner,
-    screener,
-    sentiment,
-    summary,
-    validator,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -73,69 +66,33 @@ def _warm_bbca_cache() -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
-def _warm_overview() -> None:
-    """Start the cached market-dashboard build after startup.
+def _warm_plan() -> None:
+    """Serve the first page from the persisted artifacts, not a cold screen.
 
-    The GET path serves the previous SQLite snapshot immediately; this thread
-    only makes sure a current-session snapshot exists for the first visit.
+    A cache miss is a full universe pass (~1s with the frame cache warm, much
+    longer on a first clone). Doing it in a daemon thread means the first
+    reader does not pay it; the persisted payload is already the answer when it
+    exists, so this is usually a SQLite read.
     """
     import threading
 
     def _run() -> None:
         try:
-            from app.overview import warm
+            from app.plan import warm
 
             warm()
-        except Exception as e:  # noqa: BLE001
-            logging.getLogger(__name__).warning("overview warm failed: %s", e)
+            logging.getLogger(__name__).info("plan/scanner warm complete")
+        except Exception as exc:  # noqa: BLE001 - a bad warm must not stop the app
+            logging.getLogger(__name__).warning("plan warm failed: %s", exc)
 
-    threading.Thread(target=_run, daemon=True, name="warm-overview").start()
-
-
-def _warm_universe_history() -> None:
-    """Background-warm the full universe's 2y history (parallel, deduped).
-
-    Makes the first screener scan of the 900+ universe hit cache instead of
-    yfinance. Runs once at startup; daily refresh handled by the same
-    warm_universe idempotence + hist TTL (12h)."""
-    import threading
-
-    def _run() -> None:
-        try:
-            from app.cache import prune, warm_universe
-            from app.screener import get_ticker_universe
-
-            # Cap the cache before growing it.
-            try:
-                prune(max_entries=5000, max_age_days=30)
-            except Exception as exc:  # noqa: BLE001
-                logging.getLogger(__name__).warning("prune failed: %s", exc)
-            try:
-                tickers = get_ticker_universe()[:1000]
-            except Exception as exc:  # noqa: BLE001
-                logging.getLogger(__name__).warning("universe warm fetch failed: %s", exc)
-                return
-            # 4 workers: 8-wide bursts trip yfinance rate limits on cold boot.
-            warm_universe(tickers, period="2y", interval="1d", workers=4)
-            logging.getLogger(__name__).info(
-                "universe history warm scheduled (%d tickers)", len(tickers)
-            )
-        except Exception as exc:  # noqa: BLE001
-            logging.getLogger(__name__).warning("universe warm init failed: %s", exc)
-
-    threading.Thread(target=_run, daemon=True, name="warm-universe").start()
+    threading.Thread(target=_run, daemon=True, name="warm-plan").start()
 
 
 app = FastAPI(
     title="Trading Suite API",
-    description="Merged IDX trading platform: backtester, screener, validator, "
-    "portfolio, sentiment radar, regime filter.",
+    description="IDX scanner, measured plan, deep dive and backtest.",
     version="0.1.0",
-    on_startup=[
-        _warm_bbca_cache,
-        _warm_universe_history,
-        _warm_overview,
-    ],
+    on_startup=[_warm_bbca_cache, _warm_plan],
 )
 
 app.add_middleware(
@@ -150,20 +107,12 @@ for router in (
     plan.router,
     case.router,
     flow.router,
-    overview.router,
     analysis.router,
     alerts.router,
-    intel.router,
     market.router,
-    portfolio.router,
     paper.router,
     backtest.router,
     scanner.router,
-    screener.router,
-    validator.router,
-    sentiment.router,
-    regime.router,
-    summary.router,
 ):
     app.include_router(router)
 
@@ -178,16 +127,14 @@ async def health() -> dict:
     return {
         "status": "ok",
         "services": [
+            "scanner",
+            "plan",
+            "case",
+            "flow",
             "market",
-            "portfolio",
-            "backtest",
-            "screener",
-            "validator",
-            "sentiment",
-            "regime",
-            "summary",
             "analysis",
-            "intel",
+            "backtest",
+            "paper",
             "alerts",
         ],
     }

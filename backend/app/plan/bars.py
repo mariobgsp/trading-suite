@@ -197,11 +197,11 @@ class Frames:
         strong - it says the download is unfinished. The anchor is therefore the
         last session covered by at least `COVERAGE_FLOOR` of the universe.
         """
+        if self._as_of_done:
+            return self._as_of_value
         last = self.last_session()
         if last is None:
             return None
-        if self._as_of_done:
-            return self._as_of_value
         counts = self.coverage()
         if not counts:
             self._as_of_done = True
@@ -616,7 +616,7 @@ def default_source() -> BarsSource:
 # The snapshot is immutable while its stamp holds, so the file is keyed by that
 # stamp: a weekly sync produces a new key and the old file is pruned. Live and
 # merged sources are not cacheable - their data moves under the stamp.
-FRAME_CACHE_VERSION = "2"
+FRAME_CACHE_VERSION = "3"
 _FRAME_DIR = CACHE_DIR / "frames"
 
 
@@ -667,7 +667,10 @@ def load_frames(source: BarsSource) -> Frames:
             if isinstance(cached, Frames):
                 if cached.features is None:
                     _attach_features(cached)
-                    _save_frames(path, cached)
+                if not cached._as_of_done:
+                    cached.as_of()
+                    cached.coverage()
+                _save_frames(path, cached)
                 log.info("frames: cache hit %s", path.name)
                 return cached
         except Exception as exc:  # noqa: BLE001 - a corrupt cache is just a miss
@@ -676,6 +679,14 @@ def load_frames(source: BarsSource) -> Frames:
     started = time.perf_counter()
     frames = source.load(None)
     _attach_features(frames)
+    # Pay the coverage scan once, at build time: the session anchor and its
+    # coverage map are part of the snapshot, and a loaded cache should not
+    # repeat a two-second pass before its first answer.
+    try:
+        frames.as_of()
+        frames.coverage()
+    except Exception as exc:  # noqa: BLE001 - a cache without the anchor still loads
+        log.debug("frames: anchor unavailable: %s", exc)
     if path is not None:
         _save_frames(path, frames)
         elapsed = time.perf_counter() - started

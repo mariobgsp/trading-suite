@@ -9,7 +9,7 @@ import { api } from "./api.js";
 import { esc, fmtIdr, idr, pct, pctRaw, setHTML } from "./format.js";
 import { bandCopy, screenCopy, TERMS } from "./present.js";
 import { REFRESH_EVENT } from "./refresh.js";
-import { section } from "./tonight.js";
+import { section } from "./present.js";
 
 const SORTS = [
   ["closest", "Paling dekat lolos"],

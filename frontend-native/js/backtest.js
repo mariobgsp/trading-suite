@@ -15,7 +15,7 @@ import { api } from "./api.js";
 import { esc, setHTML, fmtIdr, fmtNum, fmtPct, pct, pctRaw } from "./format.js";
 import { strategyCopy, featuredStrategy } from "./present.js";
 import { REFRESH_EVENT } from "./refresh.js";
-import { createEquityChart, observeVisible, readPalette, withAlpha } from "./chart.js";
+import { createEquityChart, loadCharts, observeVisible, readPalette, withAlpha } from "./chart.js";
 
 const PERIODS = [
   ["6mo", "6 bln"],
@@ -154,7 +154,9 @@ function renderEquity(host, result) {
   observeVisible(el, () => {
     if (!el.isConnected) return;
     for (const [k, v] of Object.entries(visible)) if (curves[k]) curves[k].hidden = !v;
-    equityHandle = createEquityChart(el, curves, {});
+    void loadCharts().then(() => {
+      if (el.isConnected) equityHandle = createEquityChart(el, curves, {});
+    });
   });
   host.querySelectorAll("[data-line]").forEach((b) =>
     b.addEventListener("click", () => {
@@ -379,10 +381,14 @@ export async function initBacktest(root) {
     equityHandle.dispose();
     equityHandle = null;
   }
-  try {
-    state.methodCard = await api.getCached("/api/plan/method", { ttl: 300_000 });
-  } catch { /* evidence panel stays empty */ }
+  const method = api
+    .getCached("/api/plan/method", { ttl: 300_000 })
+    .then((card) => {
+      state.methodCard = card;
+      paintResult(root);
+    })
+    .catch(() => { /* evidence panel stays empty */ });
   paintResult(root);
-  await fetchCompare(root);
+  await Promise.allSettled([method, fetchCompare(root)]);
   window.addEventListener(REFRESH_EVENT, () => void fetchCompare(root));
 }

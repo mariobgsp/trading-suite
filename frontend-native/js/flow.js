@@ -8,7 +8,7 @@
 import { api } from "./api.js";
 import { esc, setHTML, fmtIdr, fmtNum, fmtPct } from "./format.js";
 import { REFRESH_EVENT } from "./refresh.js";
-import { createCandleChart, observeVisible } from "./chart.js";
+import { createCandleChart, loadCharts, observeVisible } from "./chart.js";
 import { renderInvestCase } from "./invest.js";
 
 const FLOW_TTL = 120_000;
@@ -226,7 +226,11 @@ function renderDetail() {
   if (el && state.history.length) {
     observeVisible(el, () => {
       if (!el.isConnected || !state.history.length) return;
-      candleHandle = createCandleChart(el, state.history, { height: 320, showVolume: true });
+      void loadCharts().then(() => {
+        if (el.isConnected && state.history.length) {
+          candleHandle = createCandleChart(el, state.history, { height: 320, showVolume: true });
+        }
+      });
     });
   }
   const vhost = host.querySelector("#flow-validation");

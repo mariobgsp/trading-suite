@@ -27,8 +27,9 @@ chmod +x ./trading-suite
 ```
 
 The backend needs the study checkout (see [Data](#data)) before the scanner can
-answer anything; the first request reads ~887 ticker files and takes a few
-seconds to half a minute, then the persisted payload answers from cache.
+answer anything. The first ever run reads ~887 ticker files and builds the
+feature frame (~15s); that frame is then pickled by data stamp, so later cold
+starts load in ~0.2s and the persisted plan/scanner payload answers from SQLite.
 
 <details>
 <summary>Raw commands, if you prefer not to use the runner</summary>
@@ -232,8 +233,8 @@ of pretending otherwise.
 - **Stockbit.** Flow's explicit broker detail can read Stockbit's own
   `marketdetectors` rows when `STOCKBIT_JWT_TOKEN` is set. That path is optional:
   without a token the proxy falls back to IDX foreign flow plus CMF and says so.
-  There is no browser companion; the legacy `/api/intel/stockbit/*` endpoints
-  remain for an operator who already has a token.
+  There is no browser companion and no login endpoint; an operator supplies the
+  token as an environment variable.
 
 **Refresh** (the button in the header) pulls the latest daily bars and re-runs the
 analysis. Two rules keep it honest: a bar dated **today is refused until 16:02 WIB**
@@ -244,7 +245,7 @@ as one batched download per ~100 names; later ones are incremental.
 
 **Caching.** The research surfaces persist computed payloads in the same SQLite
 WAL cache as the market data (`backend/data/cache/cache.db`). Flow keys are
-`flow:v2:*`; Market uses `computed:overview:v1:*`; the plan uses
+`flow:v2:*`; the plan uses
 `computed:plan:v2:*`, keyed by the store snapshot, the requested session and the
 method family. The scanner uses `computed:scan:v2:*` with the universe floor and
 frozen cut in the key. A warm plan is ~0.05s against the measured 26s cold
@@ -257,47 +258,54 @@ universe changes.
   for `FLOW_CACHE_STALE_DAYS` (default 7) and served with a warning if recompute
   fails. `?refresh=1` bypasses the cache; `GET /api/flow/cache` shows the keys,
   and `POST /api/flow/cache/clear` removes only Flow entries.
-- **Market**: `GET /api/overview` only reads a persisted snapshot. A background
-  job builds the first snapshot at startup and after a session changes; the page
-  shows the previous snapshot while the new one is built. `POST
-  /api/overview/refresh` starts the single-flight job, `GET
-  /api/overview/status` reports its phase, and `GET /api/overview/cache` shows
-  the store. A warm GET is a SQLite read, not a universe scan.
 
 ## Performance
 
-The hot paths are network-bound (Yahoo, IDX, Stockbit) and the compute is
-pandas over a few thousand bars, so the wins come from **fewer round trips**,
-not from a faster loop.
+The hot paths were two different problems: network round trips on the ingest
+side, and a pandas window rebuilt per (name, session) on the compute side.
+Both now have a measured answer.
 
 - **One batch download per ~100 symbols.** `market.fetch_histories` sends a
   single `yf.download("A B C …")` per chunk instead of one HTTP call per ticker.
-  A failed or degraded batch falls back to the throttled per-ticker path, so one
-  dead symbol never zeroes the rest. The universe warm and the screener both use
-  it; `warm_universe` skips fresh keys before the call.
+  A failed or degraded batch falls back to the throttled per-ticker path.
 - **One store pass.** `market_store.read_histories` reads every requested ticker
-  in one query and slices the period in memory; `read_history` is now a
-  one-ticker call into it. Every requested alias (`BBCA`, `BBCA.JK`) is present
-  in the result.
-- **Throttles reserve their slot.** `market._throttle` and the ingestion
-  throttle stamp `now + wait` before sleeping, so parallel workers queue behind
-  each other instead of waking together. Parallelism overlaps the transfer with
-  the wait; it never raises the upstream request rate.
-- **Vectorized compute.** `backtest.run_backtest` pre-extracts the OHLC columns
-  into float arrays and indexes signals positionally; `indicators._clean_series`
-  rounds and maps non-finite values in one numpy pass. Both were checked
-  byte-for-byte against the previous implementations (4 strategies × 2 exit
-  profiles; 20 indicator columns) before landing.
-- **Screener cache.** `run_universe_scan` replays its last result for 30s
-  (`screener:` TTL) keyed by the ticker set, mode, limit and the suspended-set
-  hash; SSE runs (`on_ticker` set) bypass the cache so progress stays live.
-  Partial-failure runs are not cached.
-- **Frontend.** Charts build only when scrolled into view
-  (`chart.observeVisible`), the refresh poll backs off (0.5s → 5s) and still
-  times out in a hidden tab, the scanner paints 100 rows per page, Flow fetches
-  series + history in parallel, and equity curves cap at 360 points.
+  in one query and slices the period in memory.
+- **Features are computed once, causally.** `app/plan/features.py` builds each
+  name's tradable flag, 200-day position, 120-session momentum, 40-session high,
+  volatility median/quantile, 60-session turnover, weekly trend and capitulation
+  columns once per snapshot. `_evaluate`, `_breadth`, `_relative_strength`,
+  `cap_watch` and `panel_history` read columns instead of rebuilding
+  `rolling(200)` and `resample("W-FRI")` per query. Values were checked against
+  the windowed implementations and the scan/plan/detail payloads are
+  byte-identical (`scripts/golden_snapshot.py`).
+- **Cleaned frames are a cache, not a re-read.** `StudyBars`/`StoreBars` pickle
+  the 886 cleaned frames and their feature columns keyed by the data stamp, so a
+  cold process loads them in ~0.2s instead of reading 46 MB of CSVs for ~15s.
+- **Support levels and index context are vectorized.** Pivot detection uses
+  sliding windows; the index reading is a return matrix with numpy correlations.
+- **Charts load lazily.** The 198 KB chart library is injected only when a chart
+  scrolls into view; the backtest page starts its two requests together, paper
+  starts state + plan together, and the tonight page starts the alert feed beside
+  the plan.
 
-Measured with the offline harness (mocked upstream, synthetic store):
+Measured on this checkout (886 names, 5 years, `scripts/bench_plan.py`):
+
+| Path | Before | After | |
+| --- | ---: | ---: | ---: |
+| Clean frames load | 14.9 s | ~0.5 s | ~30x |
+| Twelve-session breadth/RS panel | 13.4 s | 0.10 s | 134x |
+| Capitulation watch | 7.0 s | 0.007 s | 1000x |
+| Gate pass (features loaded) | 8.2 s | ~0.12 s | ~68x |
+| Deep dive, first name (startup warm) | 15.9 s | 0.08 s | ~199x |
+| Deep dive, second name | 2.6 s | 0.08 s | 33x |
+| Warm `/api/scanner` / `/api/plan` | ~10 ms | ~11–23 ms | cache read |
+
+The warm endpoint was already a SQLite read (the sync precomputes the payload);
+the cold path is what changed. A first request from a fresh clone still pays
+the one-time CSV import and feature build unless the frames cache or the
+persisted plan is present.
+
+The offline network harness remains:
 
 ```sh
 cd backend && .venv/bin/python scripts/bench_fetch_io.py --tickers 40 --repeats 2
@@ -305,12 +313,14 @@ cd backend && .venv/bin/python scripts/bench_fetch_io.py --tickers 40 --repeats 
 ```
 
 At 40 tickers: **16.8×** on the history fetch (8.6s → 0.51s; 40 upstream calls →
-1) and **2.7×** on the store read. The gain grows with the universe (9 batch
-calls vs 900 at ~900 names) and is capped by the shared 2s request spacing, so
-treat these as order-of-magnitude, not a promise. Ingestion parallelism only
-helps when a download takes longer than that spacing.
+1) and **2.7×** on the store read.
 
 ## API
+
+The mounted surface is the three tabs plus the hidden pages. The six-repo
+consolidation's unused groups (`/api/overview`, `/api/intel`, `/api/screener`,
+`/api/validator`, `/api/regime`, `/api/portfolio`, `/api/summary`,
+`/api/sentiment`) are gone.
 
 | Endpoint | Notes |
 | --- | --- |
@@ -320,30 +330,21 @@ helps when a download takes longer than that spacing.
 | `GET /api/plan/{ticker}` | one name: gates with run lengths, the why-now run-up, levels, a sized geometry |
 | `POST /api/plan/size` | size one order and price its friction, without a universe pass |
 | `POST /api/plan/refresh` | start a refresh job (poll `GET /api/plan/refresh/{id}`, stop with `POST …/cancel`) |
+| `GET /api/case/{ticker}` | the invest case: fundamental and technical pillars, ownership, filings, news |
 | `GET /api/flow/cards` | bounded Flow card scan; `universe=watchlist|movers|plan|tickers`, `limit`, `source` |
 | `GET /api/flow/{ticker}` | price + proxy-flow series and parameters for one name |
 | `POST /api/flow/validate` | forward-return report for a bounded list of names; vendor parity only with `FLOW_VENDOR_CSV` |
-| `GET /api/flow/health` | source availability, cache stats and the proxy disclaimer |
-| `GET /api/flow/cache` | Flow cache keys, path, TTLs and DB size |
+| `POST /api/flow/validate/{ticker}` | the same report for one name |
+| `GET /api/flow/health`, `/api/flow/cache` | source availability and cache stats |
 | `POST /api/flow/cache/clear` | delete only `flow:v2:*` cache entries |
-| `GET /api/backtest/{ticker}` | one strategy's backtest: trades, equity, stats and a first-half/second-half OOS guard |
-| `GET /api/backtest/compare` | every strategy on one target vs its buy-and-hold and vs IHSG: stats, base-100 curves, walk-forward flags; cached v4, `force=1` recomputes |
-| `GET /api/market/profile/{ticker}` | identity labels from the scan + live quote; every field nullable |
-| `GET /api/overview` | cached daily dashboard snapshot (v2: breadth, gauge, rotation, movers, sector day, index contribution, benchmark tail, indices); 202 with build progress when the first snapshot is still being built |
-| `GET /api/overview/status` | build phase, timing, coverage and errors |
-| `POST /api/overview/refresh` | start/reuse the single-flight dashboard build |
-| `GET /api/overview/cache` | overview cache keys, path, bytes and last build |
-| `POST /api/overview/cache/clear` | delete only overview snapshots |
-| `GET /api/overview/archive/{session}` | a persisted snapshot for a past session |
+| `GET /api/backtest/strategies` | every strategy's name and parameters |
+| `GET /api/backtest/compare` | every strategy on one target vs buy-and-hold and vs IHSG: stats, base-100 curves, walk-forward flags |
+| `GET /api/backtest/{ticker}` | one strategy's backtest: trades, equity, stats and an OOS guard |
+| `GET /api/analysis/backtest/{ticker}` | the pullback / breakout / mild-mover pattern tests |
+| `GET /api/market/{history,profile,quote,quotes,indices,beta,movers,sectors,forex}` | the market read behind the deep dive and charts |
+| `GET /api/paper/state` | the auto-filled paper book, positions and fills; `POST /settle`, `/orders` |
+| `GET /api/alerts` | the rule-based alert scan; `GET /api/alerts/feed` is the tonight-page feed |
 | `GET /api/health`, `/docs` | health and Swagger |
-
-The older groups (`/api/market/*`, `/api/intel/*`, `/api/screener/*`,
-`/api/validator/*`, `/api/regime/*`, `/api/portfolio/*`, `/api/backtest/*`,
-`/api/summary/*`, `/api/alerts/*`, `/api/sentiment/*`, `/api/analysis/*`) are still
-mounted in `backend/app/main.py` for the legacy surfaces; the scanner and plan do
-not use them. Flow uses `/api/flow/*` plus the existing market history endpoint
-for its candles. Market uses `/api/overview/*` only; it reads study history and
-the cached TradingView universe.
 
 ## Layout
 
@@ -351,20 +352,19 @@ the cached TradingView universe.
 | --- | --- |
 | `frontend-native/{index,scanner,deep,backtest,paper,flow,method}.html` | one static shell per page (header/nav/footer/theme boot) |
 | `frontend-native/js/{tonight,scanner,deep,backtest,paper,flow,method,invest}.js` | one renderer per page; `invest.js` is the shared invest-case section |
-| `frontend-native/js/{api,format,present,theme,refresh,chart}.js` + `vendor/lightweight-charts.js` | fetch + TTL cache, escaping + units, display copy, theme, refresh job, vendored charts |
-| `backend/app/plan/` | the nightly method: `screen`, `method`, `model`, `verdict`, `refresh`, `idx`, `citations`, `bars`, `regimes` |
+| `frontend-native/js/{api,format,present,theme,refresh,chart}.js` + `vendor/lightweight-charts.js` | fetch + TTL cache, escaping + units, display copy, theme, refresh job, lazy charts |
+| `backend/app/plan/` | the nightly method: `screen`, `features`, `method`, `model`, `verdict`, `refresh`, `idx`, `citations`, `bars`, `regimes` |
 | `backend/app/flow/` | the research proxy: `technicals`, `lpm`, `sources`, `cards`, `series`, `validate` |
-| `backend/app/overview/` | the cache-first dashboard: `universe`, `summary`, `gauge`, `rotation`, `moves` (movers, sector day, IHSG contribution, benchmark tail), `snapshot` |
 | `backend/app/computed_cache.py` | the shared versioned SQLite cache for computed payloads, including the persisted plan |
 | `backend/app/market_store.py` | the normalized SQLite daily-bar store imported from the study snapshot |
 | `backend/scripts/sync_market.py` | the weekly fetch → import → plan-warm job |
-| `backend/scripts/bench_fetch_io.py`, `perf_baseline.py` | offline timing harnesses for the batch fetch/store and the hot endpoints |
+| `backend/scripts/bench_plan.py`, `perf_baseline.py`, `bench_fetch_io.py` | cold/warm pipeline, synthetic hot loops, batch fetch/store |
 | `systemd/trading-suite-sync.{service,timer}` | the Saturday 09:00 WIB data update |
 | `backend/data/market.db` | the local bar store (gitignored; rebuilt by the sync) |
-| `backend/app/routers/{plan,flow,overview,case}.py` | the HTTP seams |
-| `backend/tests/test_plan_*.py`, `test_flow_*.py`, `test_overview_*.py`, `test_case*.py`, `test_market_batch.py` | conformance, citations, sizing, verdict, refresh, regimes; Flow proxy and causality; Market summary/rotation/cache; the invest case; batch fetch/split/fallback/throttle |
+| `backend/app/routers/{plan,scanner,case,flow,market,analysis,backtest,paper,alerts}.py` | the HTTP seams |
+| `backend/tests/test_plan_*.py`, `test_flow_*.py`, `test_case*.py`, `test_market_batch.py` | conformance, citations, sizing, verdict, refresh, regimes; Flow proxy and causality; the invest case; batch fetch/split/fallback/throttle |
 | `docs/architecture/*.puml` | diagrams of the **earlier** 5-route desk — not redrawn for this app |
-| `trading-suite` / `trading-suite.sh` | the runner (identical twins) |
+| `trading-suite` | the one runner: backend, frontend, sync, verify |
 
 `backend/app/plan/README.md` documents the module itself: the seam, the evidence
 tiers, the size rule, the verdict machine and what it still cannot claim.
@@ -378,13 +378,11 @@ tiers, the size rule, the verdict machine and what it still cannot claim.
 | `PLAN_CACHE_TTL_SECONDS` | how long a persisted plan remains readable (default 8 days; the computed-cache hard stale is 7 days) |
 | `CORS_ORIGINS` | allowed browser origins (defaults include `:3000`, `:5173` and `:4173`) |
 | `YFINANCE_CACHE_TTL`, `YFINANCE_HISTORY_CACHE_TTL`, `FOREX_CACHE_TTL` | feed cache lifetimes |
-| `STOCKBIT_JWT_TOKEN` | optional Stockbit JWT for Flow's explicit broker detail and the legacy `/api/intel/stockbit/*` reads; without it those paths report unavailable. There is no browser companion |
+| `STOCKBIT_JWT_TOKEN` | optional Stockbit JWT for Flow's explicit broker detail; without it the proxy falls back to IDX foreign flow and CMF |
 | `IDX_PW_CORE` | optional explicit path to a playwright-core `index.js`; the index browser bridge resolves the vendored copy in `backend/vendor/node_modules` first, then the agent installs and npx caches |
-| `STOCKBIT_USERNAME` / `STOCKBIT_PASSWORD` | read only by the legacy `/api/intel/stockbit/login`; no screen needs them |
 | `FLOW_VENDOR_CSV` | optional licensed `date,ticker,lpm` CSV for a vendor-parity report; nothing is scraped |
 | `FLOW_CACHE_TTL` / `FLOW_CACHE_TTL_VALIDATE` / `FLOW_CACHE_STALE_DAYS` | Flow cache freshness (300s), validation freshness (3600s), stale retention (7 days) |
-| `OVERVIEW_CACHE_TTL` | Market snapshot freshness (default 900s) |
-| `GEMINI_API_KEY`, `OPENCODE_GO_API_KEY` | AI summaries in the legacy surfaces (optional) |
+| `PLAN_FRAME_CACHE` | set to `0` to disable the pickled frames/features cache |
 
 `.env.example` still lists `NEXT_PUBLIC_API_URL` from the Next.js era; the Vite
 frontend reads `VITE_API_URL` instead with the same default.
@@ -395,25 +393,17 @@ frontend reads `VITE_API_URL` instead with the same default.
 ./trading-suite verify        # backend suite + frontend typecheck
 ```
 
-- **Backend**: 325 passed, 26 skipped, 0 failed (full run, ~45s with the dev
-  servers stopped so the live-contract tests skip). One case,
-  `tests/test_plan_regimes.py::test_cap_bounce_matches_the_study_signal`, needs
-  the study checkout at `TRADING_DOCS_DIR/src` and errors when it is absent —
-  that is an environment gap, not a code failure. The old `tests/test_lpm.py`
-  failures were a look-ahead formula; that test file now pins causality, and the
-  legacy endpoint uses the Flow proxy. Two cases cover the persisted-plan cache
-  and three cover the market store. Twenty-three cases cover the invest case
-  (`tests/test_case.py`, `tests/test_sentiment_ticker.py`).
-  `tests/test_market_batch.py` covers the batch fetch: both MultiIndex layouts,
-  the flat-frame single/multi split, a Volume-less frame, the per-ticker
-  fallback and the throttle slot spacing.
-  `tests/test_flow_*.py` cover the technicals, the proxy, the cache, the HTTP
-  seam and the accuracy report; `tests/test_overview_*.py` cover the Market
-  summary, stress gauge, rotation and the cache-first snapshot job. The
-  `tests/test_api_contracts.py` cases run only when a backend is listening on
-  `:8000`; run `./trading-suite verify` after `stop` for the offline profile.
+- **Backend**: the suite collects 288 tests; the full offline run is the
+  pass/fail oracle (`./trading-suite verify`). The plan conformance, citations,
+  sizing, verdict, refresh and regime tests need the study checkout at
+  `TRADING_DOCS_DIR`; that is an environment requirement, not a code failure.
+  Two cases cover the persisted-plan cache and three cover the market store.
+  `tests/test_case.py` covers the invest case; `tests/test_market_batch.py`
+  covers the batch fetch (both MultiIndex layouts, the flat-frame split, a
+  Volume-less frame, the per-ticker fallback and throttle spacing);
+  `tests/test_flow_*.py` cover the proxy, technicals, cache and HTTP seam.
   The plan-cache tests clear the persisted plan; `./trading-suite sync-data
-  --no-fetch --json` warms it again (or the next start computes once).
+  --no-fetch --json` warms it again.
 - The plan tests need the study checkout; the conformance tests import the study's
   own signal code. `tests/test_plan_regimes.py` runs the study's own `cap_bounce`
   family against the app's capitulation watch and guards every regime artifact the

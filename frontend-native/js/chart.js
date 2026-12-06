@@ -178,6 +178,23 @@ export function createEquityChart(el, curves, colors, opts = {}) {
   };
 }
 
+/* The chart library is 198 KB. Load it only when a chart is actually about to
+ * be built, so the page header paints without parsing it. */
+let chartsPromise = null;
+export function loadCharts() {
+  if (window.LightweightCharts) return Promise.resolve(window.LightweightCharts);
+  if (!chartsPromise) {
+    chartsPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "vendor/lightweight-charts.js";
+      s.onload = () => resolve(window.LightweightCharts);
+      s.onerror = () => reject(new Error("chart library failed to load"));
+      document.head.append(s);
+    });
+  }
+  return chartsPromise;
+}
+
 /* lazy: defer heavy canvas work until the host scrolls into view. Runs fn once. */
 export function observeVisible(el, fn) {
   if (typeof window === "undefined" || !("IntersectionObserver" in window)) {

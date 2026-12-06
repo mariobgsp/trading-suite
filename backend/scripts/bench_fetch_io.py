@@ -154,26 +154,6 @@ def main() -> None:
         )
         results["yf_batch"]["upstream_calls"] = len(calls)
 
-    # 3. Ingestion resume scan: per-ticker exists()+full-read cost (temp dir).
-    from core.database import ParquetStore
-
-    store_dir = os.path.join(_TMP, "ohlcv")
-    store = ParquetStore(data_dir=__import__("pathlib").Path(store_dir))
-    for t in tickers:
-        frame = _synthetic_frame(250)
-        frame.index.name = "Date"
-        store.save(t, frame)
-
-    def _resume_scan() -> int:
-        n = 0
-        for t in tickers:
-            if store.exists(t):
-                store.get_last_date(t)
-                n += 1
-        return n
-
-    results["ingest_resume_scan"] = _timed(_resume_scan, args.repeats)
-
     for name, res in results.items():
         print(
             f"{name:22s} median={res['ms_median']:10.1f}ms "

@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from . import idx
+from . import features as F
 from . import method as M
 from .bars import Frames
 from .model import (
@@ -58,19 +59,12 @@ MIN_VOL20 = 0.05
 # ticker alone supplied 4.2% — and every signal on a frozen series is a breakout
 # nobody could have filled. Excluding them moved the study's own headline from
 # 78.48% to 76.32% win, so the gate is not cosmetic.
-MAX_FROZEN_FRACTION = 0.50
-# Liquidity, from the shipped screener spec (docs/21 §1). The study's own
-# universe used 1bn; the shipped screen lowered it to 250m for thin names and
-# pairs it with an ADV cap so a position is still fillable.
-MIN_TURNOVER_IDR = 250_000_000.0
-# Economic, not legal. The rulebook has allowed a Rp1 minimum price since
-# 2026-09-28; the screen keeps Rp50 because at Rp100 a single tick is already 1%
-# of the price. See `idx.economic_floor_note()`.
-MIN_PRICE_IDR = 50.0
-TURNOVER_WINDOW = 60
-# A name parked at zero volume for this many consecutive sessions is not
-# trading, even if its last close still looks like a price.
-ZERO_VOLUME_RUN = 20
+MAX_FROZEN_FRACTION = F.MAX_FROZEN
+# Liquidity and price floors, defined once beside the feature build.
+MIN_TURNOVER_IDR = F.MIN_TURNOVER
+MIN_PRICE_IDR = F.MIN_PRICE
+TURNOVER_WINDOW = F.TURNOVER_WINDOW
+ZERO_VOLUME_RUN = F.ZERO_VOLUME_RUN
 # When a ticket's real round trip runs above the study's own cost model, the
 # ticket says so. The threshold is deliberately 0.0 rather than a tolerance:
 # the study's model already carries 0.10% of slippage, so anything above it is a

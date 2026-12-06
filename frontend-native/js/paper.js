@@ -7,7 +7,7 @@
 import { api } from "./api.js";
 import { esc, idr, pctRaw, setHTML } from "./format.js";
 import { REFRESH_EVENT } from "./refresh.js";
-import { section } from "./tonight.js";
+import { section } from "./present.js";
 
 function panel(title, body) {
   return `<div class="card" style="margin-top:24px;padding:20px 20px 24px">
@@ -117,14 +117,13 @@ export async function initPaper(root) {
     let snap = null;
     let plan = null;
     let error = null;
-    try {
-      snap = await api.getCached("/api/paper/state", { ttl: 60_000 });
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    }
-    try {
-      plan = await api.getCached("/api/plan", { ttl: 300_000 });
-    } catch { /* the book is readable without tonight's plan */ }
+    [snap, plan] = await Promise.all([
+      api.getCached("/api/paper/state", { ttl: 60_000 }).catch((e) => {
+        error = e instanceof Error ? e.message : String(e);
+        return null;
+      }),
+      api.getCached("/api/plan", { ttl: 300_000 }).catch(() => null),
+    ]);
     if (error) {
       setHTML(root, `${HEADER}${panel("Buku latihan tidak bisa dibaca", `<p class="fine">${esc(error)}</p>`)}`);
       return;

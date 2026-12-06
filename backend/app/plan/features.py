@@ -130,7 +130,7 @@ def build_frame(frame: pd.DataFrame) -> FrameFeatures:
     vol_med = vol_series.rolling(M.VOL_MEDIAN_WINDOW).median().to_numpy()
     vol_q40 = vol_series.rolling(M.VOL_MEDIAN_WINDOW).quantile(0.40).to_numpy()
 
-    turnover = (s * pd.Series(volume)).rolling(60).median().to_numpy()
+    turnover = (s * pd.Series(volume)).rolling(TURNOVER_WINDOW).median().to_numpy()
 
     moved = np.abs(np.diff(close, prepend=np.nan)) < 1e-9
     frozen = pd.Series(moved).expanding().mean().to_numpy()
@@ -145,7 +145,7 @@ def build_frame(frame: pd.DataFrame) -> FrameFeatures:
         & np.isfinite(close)
         & (close >= MIN_PRICE)
         & (turnover >= MIN_TURNOVER)
-        & (zero_run < 20)
+        & (zero_run < ZERO_VOLUME_RUN)
         & (frozen < MAX_FROZEN)
     )
 
@@ -183,11 +183,14 @@ def build_frame(frame: pd.DataFrame) -> FrameFeatures:
     )
 
 
-# The floor/ceiling constants live in screen.py, which imports this module; they
-# are duplicated here as the same numbers so the feature layer has no cycle.
+# The universe filters, shared with the gate chain. They live here because both
+# the feature build and the screen read them, and a single definition cannot
+# drift from itself.
 MIN_PRICE = 50.0
 MIN_TURNOVER = 250_000_000.0
 MAX_FROZEN = 0.50
+TURNOVER_WINDOW = 60
+ZERO_VOLUME_RUN = 20
 
 
 def _ret(close: np.ndarray, periods: int) -> np.ndarray:

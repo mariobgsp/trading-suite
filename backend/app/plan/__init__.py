@@ -41,6 +41,7 @@ from .bars import (
     Frames,
     default_source,
     expected_last_session,
+    load_frames,
 )
 from .model import Candidate, Evidence, Gate, Plan, Regime, WatchItem
 
@@ -54,7 +55,7 @@ _frames_cache: dict[str, Frames] = {}
 def _load(source: BarsSource, label: str) -> Frames:
     with _lock:
         if label not in _frames_cache:
-            _frames_cache[label] = source.load(None)  # type: ignore[arg-type]
+            _frames_cache[label] = load_frames(source)
     return _frames_cache[label]
 
 
@@ -221,7 +222,14 @@ def _scan(as_of: date | None = None) -> dict:
         else ()
     )
     cap_codes = {item.ticker for item in cap_items}
-    rows = S.scan_rows(scored, spec, cap_codes, bars=frames.bars, as_of=session)
+    rows = S.scan_rows(
+        scored,
+        spec,
+        cap_codes,
+        bars=frames.bars,
+        as_of=session,
+        features=frames.features,
+    )
     screens = S.screen_registry(
         regime,
         rows,
@@ -229,7 +237,9 @@ def _scan(as_of: date | None = None) -> dict:
         M.holdout(),
         R.capitulation_evidence() if regime.band == "capitulation" else None,
     )
-    context = S.index_context(frames, session, [str(row["ticker"]) for row in rows])
+    context = S.index_context(
+        frames, session, [str(row["ticker"]) for row in rows], features=frames.features
+    )
 
     return {
         "as_of": session.date().isoformat(),

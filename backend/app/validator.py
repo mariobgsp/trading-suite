@@ -62,7 +62,7 @@ class BandarmologyAnalyzer:
         df["inst_flow_ma"] = df["inst_flow"].rolling(5).mean()
 
         try:
-            from core.indicators import cmf, mfi  # pyright: ignore[reportAttributeAccessIssue]
+            from app.indicators import cmf, mfi  # pyright: ignore[reportAttributeAccessIssue]
 
             df["cmf"] = cmf(df, period=20)
             df["mfi"] = mfi(df, period=14)

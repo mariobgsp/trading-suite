@@ -279,7 +279,9 @@ def tradable(window: pd.DataFrame) -> tuple[bool, str]:
     return True, ""
 
 
-def _relative_strength(bars: dict[str, pd.DataFrame], as_of: pd.Timestamp) -> dict[str, float]:
+def _relative_strength(
+    bars: dict[str, pd.DataFrame], as_of: pd.Timestamp, features: object | None = None
+) -> dict[str, float]:
     """Percentile of 120-session momentum among the names trading on this session.
 
     Ranking only the as-of row is identical to ranking the whole panel and
@@ -291,19 +293,28 @@ def _relative_strength(bars: dict[str, pd.DataFrame], as_of: pd.Timestamp) -> di
     thin tape.
     """
     values: dict[str, float] = {}
-    for code, frame in bars.items():
-        window = frame[frame["date"] <= as_of]
-        if len(window) < M.RS_LOOKBACK + 1 or window["date"].iloc[-1] != as_of:
-            continue
-        # The study ranks momentum across the tradable set, not every row that
-        # happens to have 121 closes. A sub-50 or frozen name in the panel moves
-        # the percentile of the names that are actually buyable.
-        if not tradable(window)[0]:
-            continue
-        past = float(window["close"].iloc[-(M.RS_LOOKBACK + 1)])
-        now = float(window["close"].iloc[-1])
-        if past > 0:
-            values[code] = now / past - 1.0
+    if features is not None:
+        for code, feat in features.by_code.items():  # type: ignore[attr-defined]
+            i = feat.index(as_of)
+            if i is None or i < M.RS_LOOKBACK or not bool(feat.tradable[i]):
+                continue
+            momentum = float(feat.mom120[i])
+            if np.isfinite(momentum):
+                values[code] = momentum
+    else:
+        for code, frame in bars.items():
+            window = frame[frame["date"] <= as_of]
+            if len(window) < M.RS_LOOKBACK + 1 or window["date"].iloc[-1] != as_of:
+                continue
+            # The study ranks momentum across the tradable set, not every row that
+            # happens to have 121 closes. A sub-50 or frozen name in the panel moves
+            # the percentile of the names that are actually buyable.
+            if not tradable(window)[0]:
+                continue
+            past = float(window["close"].iloc[-(M.RS_LOOKBACK + 1)])
+            now = float(window["close"].iloc[-1])
+            if past > 0:
+                values[code] = now / past - 1.0
     if not values:
         return {}
     series = pd.Series(values, dtype=float)
@@ -336,6 +347,7 @@ def panel_history(
     calendar: Iterable[pd.Timestamp],
     session: pd.Timestamp,
     window: int = REASON_WINDOW,
+    features: object | None = None,
 ) -> PanelHistory:
     """The last `window` sessions of the two cross-sectional panels.
 
@@ -353,8 +365,8 @@ def panel_history(
 
     started = time.perf_counter()
     dates = tuple(d for d in calendar if d <= session)[-window:]
-    breadth = {d: _breadth(bars, d)[0] for d in dates}
-    rs = {d: _relative_strength(bars, d) for d in dates}
+    breadth = {d: _breadth(bars, d, features)[0] for d in dates}
+    rs = {d: _relative_strength(bars, d, features) for d in dates}
     panel = PanelHistory(
         dates=dates,
         breadth=breadth,
@@ -387,6 +399,7 @@ def _reason(
     spec: M.FamilySpec,
     geometry: Geometry,
     next_session: date,
+    feat: object | None = None,
 ) -> tuple[Reason, dict[str, GateHistory]]:
     """Replay the chain over the recent sessions for one name.
 
@@ -398,11 +411,14 @@ def _reason(
     started = time.perf_counter()
     points: list[ReasonPoint] = []
     runs: dict[str, list[bool]] = {}
+    feature_panel = feat.get(code) if hasattr(feat, "get") else feat
 
     for when in panel.dates:
         bench = _benchmark_state(benchmark, when)
         breadth = panel.breadth.get(when, 0.0)
-        record = _evaluate(code, frame, when, panel.rs.get(when, {}), breadth, bench, spec)
+        record = _evaluate(
+            code, frame, when, panel.rs.get(when, {}), breadth, bench, spec, feature_panel
+        )
         gates = record["gates"] if record else {}
         for gate_key in ("breakout", "breadth", "relative_strength", "quiet_vol"):
             runs.setdefault(gate_key, []).append(
@@ -455,8 +471,8 @@ def _reason(
         history=tuple(points),
         levels={
             "donchian_level": (
-                round(float(_donchian_level(frame, session)), 2)
-                if _donchian_level(frame, session) is not None
+                round(float(_donchian_level(frame, session, feature_panel)), 2)
+                if _donchian_level(frame, session, feature_panel) is not None
                 else None
             ),
             "entry_ref": geometry.entry_ref,
@@ -470,8 +486,16 @@ def _reason(
     return reason, histories
 
 
-def _donchian_level(frame: pd.DataFrame, session: pd.Timestamp) -> float | None:
+def _donchian_level(
+    frame: pd.DataFrame, session: pd.Timestamp, feat: object | None = None
+) -> float | None:
     """The 40-session high the breakout had to clear, as of the session."""
+    if feat is not None:
+        i = feat.index(session)  # type: ignore[attr-defined]
+        if i is None or i < M.DONCHIAN_N:
+            return None
+        level = float(feat.high40[i])  # type: ignore[attr-defined]
+        return level if np.isfinite(level) and level > 0 else None
     window = frame[frame["date"] <= session]
     if len(window) < M.DONCHIAN_N + 1:
         return None
@@ -515,10 +539,15 @@ def reason_for(
     frame = frames.bars.get(code)
     if frame is None:
         return None
-    panel = panel_history(frames.source, frames.bars, frames.sessions(), session)
+    feat = _ensured_features(frames)
+    panel = panel_history(
+        frames.source, frames.bars, frames.sessions(), session, features=feat
+    )
     bench = _benchmark_state(frames.benchmark, session)
     breadth = panel.breadth.get(session, 0.0)
-    record = _evaluate(code, frame, session, panel.rs.get(session, {}), breadth, bench, spec)
+    record = _evaluate(
+        code, frame, session, panel.rs.get(session, {}), breadth, bench, spec, feat
+    )
     if record is None:
         return None
     geometry = _geometry(
@@ -535,6 +564,7 @@ def reason_for(
         spec,
         geometry,
         next_session(session.date(), frames.sessions()),
+        feat,
     )
 
 
@@ -549,7 +579,10 @@ def _history_for_candidates(
     does not pay for a history nobody will read."""
     if not candidates:
         return candidates, None
-    panel = panel_history(frames.source, frames.bars, frames.sessions(), session)
+    feat = _ensured_features(frames)
+    panel = panel_history(
+        frames.source, frames.bars, frames.sessions(), session, features=feat
+    )
     next_day = next_session(session.date(), frames.sessions())
     enriched: list[Candidate] = []
     for candidate in candidates:
@@ -566,6 +599,7 @@ def _history_for_candidates(
             spec,
             candidate.geometry,
             next_day,
+            feat,
         )
         # The gates the plan shows gain their run length, so the UI can say
         # "held for four sessions" beside the value rather than only the value.
@@ -592,7 +626,9 @@ def _history_for_candidates(
     return enriched, panel
 
 
-def _breadth(bars: dict[str, pd.DataFrame], as_of: pd.Timestamp) -> tuple[float, int]:
+def _breadth(
+    bars: dict[str, pd.DataFrame], as_of: pd.Timestamp, features: object | None = None
+) -> tuple[float, int]:
     """(share above own 200-day average, tradable names) on the as-of session.
 
     Counted over the *tradable* set, not everything with a bar. Including frozen
@@ -600,15 +636,22 @@ def _breadth(bars: dict[str, pd.DataFrame], as_of: pd.Timestamp) -> tuple[float,
     the market's health, and the study's own breadth is computed the same way.
     """
     flags: list[float] = []
-    for frame in bars.values():
-        window = frame[frame["date"] <= as_of]
-        if len(window) < M.MA_WINDOW or window["date"].iloc[-1] != as_of:
-            continue
-        ok, _ = tradable(window)
-        if not ok:
-            continue
-        close = float(window["close"].iloc[-1])
-        flags.append(float(close > _sma(window["close"], M.MA_WINDOW).iloc[-1]))
+    if features is not None:
+        for feat in features.by_code.values():  # type: ignore[attr-defined]
+            i = feat.index(as_of)
+            if i is None or i < M.MA_WINDOW - 1 or not bool(feat.tradable[i]):
+                continue
+            flags.append(float(feat.above200[i]))
+    else:
+        for frame in bars.values():
+            window = frame[frame["date"] <= as_of]
+            if len(window) < M.MA_WINDOW or window["date"].iloc[-1] != as_of:
+                continue
+            ok, _ = tradable(window)
+            if not ok:
+                continue
+            close = float(window["close"].iloc[-1])
+            flags.append(float(close > _sma(window["close"], M.MA_WINDOW).iloc[-1]))
     if not flags:
         return 0.0, 0
     return float(np.mean(flags)), len(flags)
@@ -629,55 +672,38 @@ def regime_of(breadth: float) -> str:
 
 
 # ── the gate chain ───────────────────────────────────────────────────────────
-def _evaluate(
+def _ensured_features(frames: Frames):
+    """The attached feature panel, or None when the windowed path must run."""
+    feat = getattr(frames, "features", None)
+    if feat is None:
+        try:
+            from .features import Features
+
+            feat = Features.build(frames.bars)
+            frames.features = feat
+        except Exception as exc:  # noqa: BLE001 - features are an optimisation
+            logger.debug("features unavailable: %s", exc)
+            return None
+    return feat
+
+
+def _record(
     code: str,
-    frame: pd.DataFrame,
-    as_of: pd.Timestamp,
-    rs: dict[str, float],
+    close: float,
+    change_pct: float | None,
+    high_n: float,
+    breakout_pct: float,
+    rating: float,
     breadth: float,
-    bench: dict[str, float | None],
+    vol20: float,
+    vol20_median: float,
+    vol_threshold: float,
+    turnover_idr: float | None,
+    w_trend: float,
+    above200: float | None,
     spec: M.FamilySpec,
-) -> dict[str, object] | None:
-    """Score one name at one session. Returns None if it has no usable bar."""
-    window = frame[frame["date"] <= as_of]
-    if len(window) < max(M.VOL_MEDIAN_WINDOW, M.DONCHIAN_N) + 1:
-        return None
-
-    last = window.iloc[-1]
-    if last["date"] != as_of:
-        return None  # the name has not traded this session
-
-    # A name that cannot be bought at size is not a candidate however well it
-    # scores. The study's audit measured 7.0% of its trades arriving on frozen
-    # series, and removing them moved its own headline from 78.48% to 76.32%.
-    if not tradable(window)[0]:
-        return None
-
-    close = float(last["close"])
-    if close <= 0:
-        return None
-
-    high_n = float(window["high"].rolling(M.DONCHIAN_N).max().shift(1).iloc[-1])
-    if not np.isfinite(high_n) or high_n <= 0:
-        return None
-
-    vol20_series = _volatility(window["close"])
-    vol20 = float(vol20_series.iloc[-1])
-    rolling_vol = vol20_series.rolling(M.VOL_MEDIAN_WINDOW)
-    vol20_median = float(rolling_vol.median().iloc[-1])
-    if spec.quiet == "q40":
-        vol_threshold = float(rolling_vol.quantile(0.40).iloc[-1])
-    else:
-        vol_threshold = vol20_median
-    if not np.isfinite(vol20) or vol20 < MIN_VOL20:
-        return None
-
-    rating = rs.get(code, float("nan"))
-    w_trend = float(_weekly_trend(window).iloc[-1])
-    above200 = bench.get("above_200")
-    prev_close = float(window["close"].iloc[-2]) if len(window) > 1 else close
-
-    breakout_pct = 100.0 * (close / high_n - 1.0)
+) -> dict[str, object]:
+    """One name's gate set, from scalars both evaluation paths produce."""
     if breakout_pct > MAX_BREAKOUT_PCT:
         breakout_text = (
             f"Jumped {breakout_pct:.0f}% above its {M.DONCHIAN_N}-session high of "
@@ -774,16 +800,141 @@ def _evaluate(
     return {
         "ticker": code,
         "close": close,
-        "change_pct": 100.0 * (close / prev_close - 1.0) if prev_close > 0 else None,
+        "change_pct": change_pct,
         "gates": gates,
         "high_n": high_n,
         "breakout_pct": breakout_pct,
         "rs_rating": float(rating) if np.isfinite(rating) else 0.0,
         "vol20": vol20,
         "vol20_median": vol20_median,
-        "turnover_idr": _median_turnover(window),
+        "turnover_idr": turnover_idr,
         "passed": all(g.passed for g in gates.values()),
     }
+
+
+def _evaluate_fast(
+    code: str,
+    feat: object,
+    as_of: pd.Timestamp,
+    rs: dict[str, float],
+    breadth: float,
+    bench: dict[str, float | None],
+    spec: M.FamilySpec,
+) -> dict[str, object] | None:
+    """`_evaluate` from precomputed causal columns, same numbers."""
+    panel = feat.get(code) if hasattr(feat, "get") else feat  # type: ignore[attr-defined]
+    if panel is None:
+        return None
+    i = panel.index(as_of)  # type: ignore[attr-defined]
+    if i is None or i < max(M.VOL_MEDIAN_WINDOW, M.DONCHIAN_N) + 1:
+        return None
+    if not bool(panel.tradable[i]):  # type: ignore[attr-defined]
+        return None
+    close = float(panel.close[i])  # type: ignore[attr-defined]
+    if close <= 0:
+        return None
+    high_n = float(panel.high40[i])  # type: ignore[attr-defined]
+    if not np.isfinite(high_n) or high_n <= 0:
+        return None
+    vol20 = float(panel.vol20[i])  # type: ignore[attr-defined]
+    vol20_median = float(panel.vol_med[i])  # type: ignore[attr-defined]
+    vol_threshold = (
+        float(panel.vol_q40[i])  # type: ignore[attr-defined]
+        if spec.quiet == "q40"
+        else vol20_median
+    )
+    if not np.isfinite(vol20) or vol20 < MIN_VOL20:
+        return None
+    rating = rs.get(code, float("nan"))
+    w_trend = float(panel.w_trend[i])  # type: ignore[attr-defined]
+    prev_close = float(panel.close[i - 1])  # type: ignore[attr-defined]
+    turnover = float(panel.turnover60[i])  # type: ignore[attr-defined]
+    turnover_idr = turnover if np.isfinite(turnover) and turnover > 0 else None
+    return _record(
+        code,
+        close,
+        100.0 * (close / prev_close - 1.0) if prev_close > 0 else None,
+        high_n,
+        100.0 * (close / high_n - 1.0),
+        rating,
+        breadth,
+        vol20,
+        vol20_median,
+        vol_threshold,
+        turnover_idr,
+        w_trend,
+        bench.get("above_200"),
+        spec,
+    )
+
+
+def _evaluate(
+    code: str,
+    frame: pd.DataFrame,
+    as_of: pd.Timestamp,
+    rs: dict[str, float],
+    breadth: float,
+    bench: dict[str, float | None],
+    spec: M.FamilySpec,
+    feat: object | None = None,
+) -> dict[str, object] | None:
+    """Score one name at one session. Returns None if it has no usable bar."""
+    if feat is not None:
+        return _evaluate_fast(code, feat, as_of, rs, breadth, bench, spec)
+    window = frame[frame["date"] <= as_of]
+    if len(window) < max(M.VOL_MEDIAN_WINDOW, M.DONCHIAN_N) + 1:
+        return None
+
+    last = window.iloc[-1]
+    if last["date"] != as_of:
+        return None  # the name has not traded this session
+
+    # A name that cannot be bought at size is not a candidate however well it
+    # scores. The study's audit measured 7.0% of its trades arriving on frozen
+    # series, and removing them moved its own headline from 78.48% to 76.32%.
+    if not tradable(window)[0]:
+        return None
+
+    close = float(last["close"])
+    if close <= 0:
+        return None
+
+    high_n = float(window["high"].rolling(M.DONCHIAN_N).max().shift(1).iloc[-1])
+    if not np.isfinite(high_n) or high_n <= 0:
+        return None
+
+    vol20_series = _volatility(window["close"])
+    vol20 = float(vol20_series.iloc[-1])
+    rolling_vol = vol20_series.rolling(M.VOL_MEDIAN_WINDOW)
+    vol20_median = float(rolling_vol.median().iloc[-1])
+    if spec.quiet == "q40":
+        vol_threshold = float(rolling_vol.quantile(0.40).iloc[-1])
+    else:
+        vol_threshold = vol20_median
+    if not np.isfinite(vol20) or vol20 < MIN_VOL20:
+        return None
+
+    rating = rs.get(code, float("nan"))
+    w_trend = float(_weekly_trend(window).iloc[-1])
+    above200 = bench.get("above_200")
+    prev_close = float(window["close"].iloc[-2]) if len(window) > 1 else close
+
+    return _record(
+        code,
+        close,
+        100.0 * (close / prev_close - 1.0) if prev_close > 0 else None,
+        high_n,
+        100.0 * (close / high_n - 1.0),
+        rating,
+        breadth,
+        vol20,
+        vol20_median,
+        vol_threshold,
+        _median_turnover(window),
+        w_trend,
+        above200,
+        spec,
+    )
 
 
 # ── geometry ─────────────────────────────────────────────────────────────────
@@ -965,14 +1116,15 @@ def evaluate_one(
     and report 100th percentile every time. This builds the universe's breadth
     and relative strength and evaluates the one name inside them.
     """
+    feat = _ensured_features(frames)
     bench = _benchmark_state(frames.benchmark, as_of)
-    breadth, universe = _breadth(frames.bars, as_of)
-    rs = _relative_strength(frames.bars, as_of)
-    regime = _regime(breadth, universe, bench, frames.bars, as_of)
+    breadth, universe = _breadth(frames.bars, as_of, feat)
+    rs = _relative_strength(frames.bars, as_of, feat)
+    regime = _regime(breadth, universe, bench, frames.bars, as_of, feat)
     frame = frames.bars.get(code)
     if frame is None:
         return None, regime
-    return _evaluate(code, frame, as_of, rs, breadth, bench, spec), regime
+    return _evaluate(code, frame, as_of, rs, breadth, bench, spec, feat), regime
 
 
 def _regime(
@@ -981,6 +1133,7 @@ def _regime(
     bench: dict[str, float | None],
     bars: dict[str, pd.DataFrame],
     as_of: pd.Timestamp,
+    features: object | None = None,
 ) -> Regime:
     band = regime_of(breadth)
     return Regime(
@@ -991,7 +1144,7 @@ def _regime(
         # drifts about zero over five sessions there while a round trip costs
         # 0.50%, so trading it is paying to trade.
         breadth_open=band == "trending",
-        breadth_median=_breadth_median(bars, as_of),
+        breadth_median=_breadth_median(bars, as_of, features),
         index_close=bench.get("close"),
         index_above_200=bench.get("above_200"),
         index_above_50=bench.get("above_50"),
@@ -1026,63 +1179,90 @@ def cap_watch(
     """
     if breadth >= M.BREADTH_CAPITULATION:
         return ()
+    feat = _ensured_features(frames)
     rows: list[CapitulationItem] = []
-    for code, frame in frames.bars.items():
-        window = frame[frame["date"] <= as_of]
-        if len(window) < M.MA_WINDOW + 1 or window["date"].iloc[-1] != as_of:
-            continue
-        if not tradable(window)[0]:
-            continue
-        if not {"high", "low", "close"}.issubset(window.columns):
-            continue  # a feed without high/low cannot carry an ATR reading
-        close = float(window["close"].iloc[-1])
-        if close <= 0:
-            continue
-
-        cond = _cap_conditions(window, close)
-        if cond is None or not cond["passed"]:
-            continue  # the watch only carries names the rule itself would flag
-        rows.append(
-            CapitulationItem(
-                ticker=code,
-                close=close,
-                as_of=as_of.date(),
-                breadth=breadth,
-                rsi2=cond["rsi2"],
-                ret5=cond["ret5"],
-                ret10=cond["ret10"],
-                dist_200_pct=cond["dist_200_pct"],
-                atr14_pct=cond["atr14_pct"],
-                flushed=cond["flushed"],
-                washed=cond["washed"],
-                in_band=cond["in_band"],
-                stabilising=cond["stabilising"],
-                alive=cond["alive"],
-                passed_all=cond["passed"],
-                score=cond["score"],
+    if feat is not None:
+        for code, features in feat.by_code.items():  # type: ignore[attr-defined]
+            i = features.index(as_of)
+            if i is None or i < M.MA_WINDOW or not bool(features.tradable[i]):
+                continue
+            close = float(features.close[i])
+            if close <= 0:
+                continue
+            cond = _cap_values(
+                float(features.cap_rsi2[i]),
+                float(features.cap_ret5[i]),
+                float(features.cap_ret10[i]),
+                float(features.cap_dist200[i]),
+                float(features.cap_atr_pct[i]),
             )
-        )
+            if not cond["passed"]:
+                continue
+            rows.append(
+                CapitulationItem(
+                    ticker=code,
+                    close=close,
+                    as_of=as_of.date(),
+                    breadth=breadth,
+                    rsi2=cond["rsi2"],
+                    ret5=cond["ret5"],
+                    ret10=cond["ret10"],
+                    dist_200_pct=cond["dist_200_pct"],
+                    atr14_pct=cond["atr14_pct"],
+                    flushed=cond["flushed"],
+                    washed=cond["washed"],
+                    in_band=cond["in_band"],
+                    stabilising=cond["stabilising"],
+                    alive=cond["alive"],
+                    passed_all=cond["passed"],
+                    score=cond["score"],
+                )
+            )
+    else:
+        for code, frame in frames.bars.items():
+            window = frame[frame["date"] <= as_of]
+            if len(window) < M.MA_WINDOW + 1 or window["date"].iloc[-1] != as_of:
+                continue
+            if not tradable(window)[0]:
+                continue
+            if not {"high", "low", "close"}.issubset(window.columns):
+                continue  # a feed without high/low cannot carry an ATR reading
+            close = float(window["close"].iloc[-1])
+            if close <= 0:
+                continue
+
+            cond = _cap_conditions(window, close)
+            if cond is None or not cond["passed"]:
+                continue  # the watch only carries names the rule itself would flag
+            rows.append(
+                CapitulationItem(
+                    ticker=code,
+                    close=close,
+                    as_of=as_of.date(),
+                    breadth=breadth,
+                    rsi2=cond["rsi2"],
+                    ret5=cond["ret5"],
+                    ret10=cond["ret10"],
+                    dist_200_pct=cond["dist_200_pct"],
+                    atr14_pct=cond["atr14_pct"],
+                    flushed=cond["flushed"],
+                    washed=cond["washed"],
+                    in_band=cond["in_band"],
+                    stabilising=cond["stabilising"],
+                    alive=cond["alive"],
+                    passed_all=cond["passed"],
+                    score=cond["score"],
+                )
+            )
     rows.sort(key=lambda item: -item.score)
     return tuple(rows[:limit])
 
 
-def _cap_conditions(window: pd.DataFrame, close: float) -> dict[str, object] | None:
-    """The five measured tier-3 conditions for one window, as the study codes them.
-
-    Returns None when the window cannot carry a reading. The comparisons are
-    numeric so a NaN fails the gate rather than passing it - the study's own
-    convention (strategies.py regime helpers). Shared by `cap_watch` and the
-    conformance test, so the screen and its verifier measure one implementation.
-    """
-    rsi2 = float(_rsi2(window["close"]).iloc[-1])
-    ret5 = 100.0 * (close / float(window["close"].iloc[-6]) - 1.0)
-    ret10 = 100.0 * (close / float(window["close"].iloc[-11]) - 1.0)
-    sma200 = float(_sma(window["close"], M.MA_WINDOW).iloc[-1])
-    atrp = 100.0 * float(_atr14(window["high"], window["low"], window["close"]).iloc[-1]) / close
-
-    finite = all(np.isfinite(v) for v in (rsi2, ret5, ret10, sma200, atrp))
-    dist_200 = 100.0 * (close / sma200 - 1.0) if finite else float("nan")
-
+def _cap_values(
+    rsi2: float, ret5: float, ret10: float, dist_200: float, atrp: float
+) -> dict[str, object]:
+    """The five measured tier-3 conditions, from scalars both paths produce."""
+    finite = all(np.isfinite(v) for v in (rsi2, ret5, ret10, dist_200, atrp))
     flushed = finite and rsi2 <= CAP_RSI2_MAX
     washed = finite and ret5 <= -CAP_FLUSH_PCT
     in_band = finite and -CAP_MAX_BELOW_SMA_PCT <= dist_200 <= -CAP_MIN_BELOW_SMA_PCT
@@ -1105,6 +1285,25 @@ def _cap_conditions(window: pd.DataFrame, close: float) -> dict[str, object] | N
     }
 
 
+def _cap_conditions(window: pd.DataFrame, close: float) -> dict[str, object] | None:
+    """The five measured tier-3 conditions for one window, as the study codes them.
+
+    Returns None when the window cannot carry a reading. The comparisons are
+    numeric so a NaN fails the gate rather than passing it - the study's own
+    convention (strategies.py regime helpers). Shared by `cap_watch` and the
+    conformance test, so the screen and its verifier measure one implementation.
+    """
+    rsi2 = float(_rsi2(window["close"]).iloc[-1])
+    ret5 = 100.0 * (close / float(window["close"].iloc[-6]) - 1.0)
+    ret10 = 100.0 * (close / float(window["close"].iloc[-11]) - 1.0)
+    sma200 = float(_sma(window["close"], M.MA_WINDOW).iloc[-1])
+    atrp = 100.0 * float(_atr14(window["high"], window["low"], window["close"]).iloc[-1]) / close
+
+    finite = all(np.isfinite(v) for v in (rsi2, ret5, ret10, sma200, atrp))
+    dist_200 = 100.0 * (close / sma200 - 1.0) if finite else float("nan")
+    return _cap_values(rsi2, ret5, ret10, dist_200, atrp)
+
+
 def _score_universe(
     frames: Frames, as_of: pd.Timestamp, spec: M.FamilySpec
 ) -> tuple[Regime, list[dict[str, object]]]:
@@ -1115,14 +1314,15 @@ def _score_universe(
     pass lives here and both callers use it. One implementation, one set of
     gates: a scanner row cannot describe a condition the plan does not apply.
     """
+    feat = _ensured_features(frames)
     bench = _benchmark_state(frames.benchmark, as_of)
-    breadth, universe = _breadth(frames.bars, as_of)
-    rs = _relative_strength(frames.bars, as_of)
-    regime = _regime(breadth, universe, bench, frames.bars, as_of)
+    breadth, universe = _breadth(frames.bars, as_of, feat)
+    rs = _relative_strength(frames.bars, as_of, feat)
+    regime = _regime(breadth, universe, bench, frames.bars, as_of, feat)
 
     scored: list[dict[str, object]] = []
     for code, frame in frames.bars.items():
-        record = _evaluate(code, frame, as_of, rs, breadth, bench, spec)
+        record = _evaluate(code, frame, as_of, rs, breadth, bench, spec, feat)
         if record is not None:
             scored.append(record)
     return regime, scored
@@ -1191,6 +1391,9 @@ def screen(
     )
 
 
+
+
+
 def support_resistance(
     frame: pd.DataFrame, as_of: pd.Timestamp
 ) -> tuple[float | None, int | None, float | None, int | None]:
@@ -1209,25 +1412,35 @@ def support_resistance(
     window = frame[frame["date"] <= as_of].tail(LEVEL_LOOKBACK)
     if len(window) < 2 * LEVEL_K + 3:
         return None, None, None, None
-    highs = np.asarray(window["high"], dtype=float)
-    lows = np.asarray(window["low"], dtype=float)
-    close = float(np.asarray(window["close"])[-1])
-    if not (np.isfinite(close) and close > 0):
+    return _levels_from(
+        np.asarray(window["high"], dtype=float),
+        np.asarray(window["low"], dtype=float),
+        float(np.asarray(window["close"])[-1]),
+    )
+
+
+def _levels_from(
+    highs: np.ndarray, lows: np.ndarray, close: float
+) -> tuple[float | None, int | None, float | None, int | None]:
+    """The pivot clustering behind `support_resistance`, on raw arrays."""
+    n = len(highs)
+    if n < 2 * LEVEL_K + 3 or not (np.isfinite(close) and close > 0):
         return None, None, None, None
+    from numpy.lib.stride_tricks import sliding_window_view
 
-    hi_pivots: list[float] = []
-    lo_pivots: list[float] = []
-    for i in range(LEVEL_K, len(window) - LEVEL_K):
-        seg_hi = highs[i - LEVEL_K : i + LEVEL_K + 1]
-        seg_lo = lows[i - LEVEL_K : i + LEVEL_K + 1]
-        # A pivot is unique in its window: a flat series has no reversals, not
-        # one reversal per bar.
-        if float(highs[i]) == float(seg_hi.max()) and float((seg_hi == highs[i]).sum()) == 1:
-            hi_pivots.append(float(highs[i]))
-        if float(lows[i]) == float(seg_lo.min()) and float((seg_lo == lows[i]).sum()) == 1:
-            lo_pivots.append(float(lows[i]))
+    width = 2 * LEVEL_K + 1
+    hwin = sliding_window_view(highs, width)
+    lwin = sliding_window_view(lows, width)
+    hmax = hwin.max(axis=1)
+    lmin = lwin.min(axis=1)
+    hcount = (hwin == hmax[:, None]).sum(axis=1)
+    lcount = (lwin == lmin[:, None]).sum(axis=1)
+    centers_h = highs[LEVEL_K : n - LEVEL_K]
+    centers_l = lows[LEVEL_K : n - LEVEL_K]
+    hi_pivots = centers_h[(centers_h == hmax) & (hcount == 1)]
+    lo_pivots = centers_l[(centers_l == lmin) & (lcount == 1)]
 
-    def nearest(pivots: list[float], below: bool) -> tuple[float | None, int | None]:
+    def nearest(pivots: np.ndarray, below: bool) -> tuple[float | None, int | None]:
         """Cluster pivots into levels, then take the one closest to price.
 
         A cluster grows while pivots stay within LEVEL_TOL of its anchor (the
@@ -1235,7 +1448,7 @@ def support_resistance(
         its pivots - the price the cluster actually respected, not its edge.
         """
         levels: list[tuple[float, float, int]] = []  # (anchor, sum, count)
-        for price in sorted(pivots):
+        for price in sorted(float(p) for p in pivots):
             if levels and price <= levels[-1][0] * (1 + LEVEL_TOL):
                 _, total, count = levels[-1]
                 levels[-1] = (levels[-1][0], total + price, count + 1)
@@ -1256,12 +1469,25 @@ def support_resistance(
     return support, support_reversals, resistance, resistance_reversals
 
 
+def _levels_at(
+    frame: pd.DataFrame, i: int
+) -> tuple[float | None, int | None, float | None, int | None]:
+    """`support_resistance` for row `i`, without copying the frame per call."""
+    if i < 2 * LEVEL_K + 2:
+        return None, None, None, None
+    start = max(0, i - LEVEL_LOOKBACK + 1)
+    highs = frame["high"].to_numpy(float)[start : i + 1]
+    lows = frame["low"].to_numpy(float)[start : i + 1]
+    return _levels_from(highs, lows, float(frame["close"].iloc[i]))
+
+
 def scan_rows(
     scored: list[dict[str, object]],
     spec: M.FamilySpec,
     cap_codes: set[str] | frozenset[str] = frozenset(),
     bars: dict[str, pd.DataFrame] | None = None,
     as_of: pd.Timestamp | None = None,
+    features: object | None = None,
 ) -> list[dict[str, object]]:
     """One compact row per tradable name, with the screens it belongs to.
 
@@ -1287,7 +1513,19 @@ def scan_rows(
         # cannot cite a level the rest of the chain has never seen. One bad
         # frame must not sink the scan: its levels read as absent.
         support = support_touches = resistance = resistance_touches = None
-        if bars is not None and as_of is not None:
+        if features is not None and as_of is not None:
+            panel = features.get(ticker)  # type: ignore[attr-defined]
+            frame = bars.get(ticker) if bars is not None else None
+            if panel is not None and frame is not None:
+                at = panel.index(as_of)
+                if at is not None:
+                    try:
+                        support, support_touches, resistance, resistance_touches = _levels_at(
+                            frame, at
+                        )
+                    except Exception as exc:  # noqa: BLE001 - see comment above
+                        logger.debug("scan: no levels for %s (%s)", ticker, exc)
+        elif bars is not None and as_of is not None:
             frame = bars.get(ticker)
             if frame is not None:
                 try:
@@ -1478,8 +1716,167 @@ def screen_registry(
     ]
 
 
+def _index_context_features(
+    bench: pd.DataFrame, as_of: pd.Timestamp, codes: Iterable[str], features: object
+) -> dict[str, object] | None:
+    """`index_context` from the feature panels: same window, numpy correlations."""
+    b = bench[bench["date"] <= as_of].tail(121)
+    if len(b) < 61:
+        return None
+    bdates = b["date"].to_numpy(dtype="datetime64[ns]")
+    bclose = b["close"].to_numpy(float)
+    bret_arr = bclose[1:] / bclose[:-1] - 1.0
+    bret = dict(zip(bdates[1:], bret_arr))
+    if not bret:
+        return None
+
+    ytd_start = pd.Timestamp(year=as_of.year, month=1, day=1)
+    before = bench[bench["date"] < ytd_start]
+    if before.empty:
+        return None
+    index_ytd = float(bclose[-1]) / float(before["close"].iloc[-1]) - 1.0
+    ytd_stamp = np.datetime64(ytd_start.to_datetime64(), "ns")
+
+    returns: list[np.ndarray] = []
+    ytd_values: list[float | None] = []
+    fallback: list[tuple[object, int, float | None]] = []
+    codes_list = list(codes)
+    for code in codes_list:
+        feat = features.get(code) if hasattr(features, "get") else None  # type: ignore[attr-defined]
+        if feat is None:
+            continue
+        i = feat.index_before(as_of)
+        if i is None:
+            continue
+        start = max(0, i - 120)
+        closes = feat.close[start : i + 1]
+        if len(closes) < 61:
+            continue
+        dates = feat.dates[start : i + 1]
+        prior = int(np.searchsorted(feat.dates, ytd_stamp, side="left")) - 1
+        stock_ytd = closes[-1] / float(feat.close[prior]) - 1.0 if prior >= 0 and closes[-1] > 0 else None
+        if len(closes) == len(bdates) and np.array_equal(dates, bdates):
+            returns.append(closes[1:] / closes[:-1] - 1.0)
+            ytd_values.append(stock_ytd)
+        else:
+            fallback.append((feat, i, stock_ytd))
+
+    corrs: list[float] = []
+    corrs_ex: list[float] = []
+    corrs_20: list[float] = []
+    stock_ytd: list[float] = [v for v in ytd_values if v is not None]
+    if returns:
+        matrix = np.vstack(returns)
+        norms = ~np.isnan(matrix).any(axis=1)
+        if bool(norms.any()):
+            rows = matrix[norms]
+            rmean = rows.mean(axis=1, keepdims=True)
+            bmean = bret_arr.mean()
+            rc = rows - rmean
+            bc = bret_arr - bmean
+            denom = np.sqrt((rc * rc).sum(axis=1) * float((bc * bc).sum()))
+            ok = denom > 0
+            values = np.zeros(len(rows))
+            values[ok] = (rc[ok] @ bc) / denom[ok]
+            corrs.extend(float(v) for v, good in zip(values, ok) if good)
+            stock_ytd.extend(v for v, good in zip(ytd_values, norms) if good and v is not None)
+
+            ex_mask = np.abs(bret_arr) <= 0.02
+            if int(ex_mask.sum()) >= 20:
+                ex = rows[:, ex_mask]
+                exc = ex - ex.mean(axis=1, keepdims=True)
+                bex = bret_arr[ex_mask]
+                bexc = bex - bex.mean()
+                den = np.sqrt((exc * exc).sum(axis=1) * float((bexc * bexc).sum()))
+                got = np.zeros(len(rows))
+                good = den > 0
+                got[good] = (exc[good] @ bexc) / den[good]
+                corrs_ex = [float(v) for v, g in zip(got, good) if g]
+
+            last20 = slice(-20, None)
+            lrows = rows[:, last20]
+            lc = lrows - lrows.mean(axis=1, keepdims=True)
+            bl = bret_arr[last20]
+            blc = bl - bl.mean()
+            den = np.sqrt((lc * lc).sum(axis=1) * float((blc * blc).sum()))
+            got = np.zeros(len(rows))
+            good = den > 0
+            got[good] = (lc[good] @ blc) / den[good]
+            corrs_20 = [float(v) for v, g in zip(got, good) if g]
+
+    for feat, i, stock_ytd_value in fallback:
+        start = max(0, i - 120)
+        closes = feat.close[start : i + 1]  # type: ignore[attr-defined]
+        dates = feat.dates[start : i + 1]  # type: ignore[attr-defined]
+        common = [d for d in dates[1:] if d in bret][-120:]
+        if len(common) < 40:
+            continue
+        by_date = {
+            dates[j]: float(closes[j] / closes[j - 1] - 1.0)
+            for j in range(1, len(closes))
+            if dates[j] in bret
+        }
+        xs = [by_date[d] for d in common]
+        ys = [bret[d] for d in common]
+        value = _pearson(xs, ys)
+        if value is not None:
+            corrs.append(value)
+            ex = [d for d in common if abs(bret[d]) <= 0.02]
+            if len(ex) >= 20:
+                got = _pearson([by_date[d] for d in ex], [bret[d] for d in ex])
+                if got is not None:
+                    corrs_ex.append(got)
+            last20 = common[-20:]
+            if len(last20) >= 10:
+                got = _pearson([by_date[d] for d in last20], [bret[d] for d in last20])
+                if got is not None:
+                    corrs_20.append(got)
+        if stock_ytd_value is not None:
+            stock_ytd.append(stock_ytd_value)
+
+    if not corrs:
+        return None
+
+    def median(values: list[float]) -> float | None:
+        return round(float(np.median(values)), 3) if values else None
+
+    return {
+        "window": 120,
+        "n": len(corrs),
+        "corr_median": median(corrs),
+        "corr_ex_big_median": median(corrs_ex),
+        "corr_20_median": median(corrs_20),
+        "big_move_pct": 2.0,
+        "ytd_index_pct": round(index_ytd * 100.0, 1),
+        "ytd_stock_median_pct": (
+            round(float(np.median(stock_ytd)) * 100.0, 1) if stock_ytd else None
+        ),
+        "share_beating_index": (
+            round(sum(1 for value in stock_ytd if value > index_ytd) / len(stock_ytd), 3)
+            if stock_ytd
+            else None
+        ),
+    }
+
+
+def _pearson(xs: list[float], ys: list[float]) -> float | None:
+    if len(xs) < 2:
+        return None
+    x = np.asarray(xs, dtype=float)
+    y = np.asarray(ys, dtype=float)
+    xc = x - x.mean()
+    yc = y - y.mean()
+    denom = float(np.sqrt(float((xc * xc).sum()) * float((yc * yc).sum())))
+    if denom <= 0.0:
+        return None
+    return float((xc * yc).sum() / denom)
+
+
 def index_context(
-    frames: Frames, as_of: pd.Timestamp, codes: Iterable[str]
+    frames: Frames,
+    as_of: pd.Timestamp,
+    codes: Iterable[str],
+    features: object | None = None,
 ) -> dict[str, object] | None:
     """How much of the tape is actually moving with the index.
 
@@ -1492,12 +1889,17 @@ def index_context(
     bench = frames.benchmark
     if bench is None or bench.empty:
         return None
+    if features is not None:
+        return _index_context_features(bench, as_of, codes, features)
     b = bench[bench["date"] <= as_of].tail(121)
     if len(b) < 61:
         return None
     bdates = [pd.Timestamp(d) for d in b["date"]]
     bclose = [float(c) for c in b["close"]]
-    bret = {bdates[i]: bclose[i] / bclose[i - 1] - 1.0 for i in range(1, len(bdates))}
+    bret = {
+        np.datetime64(bdates[i].to_datetime64(), "ns"): bclose[i] / bclose[i - 1] - 1.0
+        for i in range(1, len(bdates))
+    }
     if not bret:
         return None
 
@@ -1577,7 +1979,9 @@ def index_context(
     }
 
 
-def _breadth_median(bars: dict[str, pd.DataFrame], as_of: pd.Timestamp) -> float:
+def _breadth_median(
+    bars: dict[str, pd.DataFrame], as_of: pd.Timestamp, features: object | None = None
+) -> float:
     """The median breadth over the study's history, so the UI can say
     'unusually low' rather than just 'below 50%'.
 
@@ -1585,12 +1989,22 @@ def _breadth_median(bars: dict[str, pd.DataFrame], as_of: pd.Timestamp) -> float
     weekly stride, and a full panel over 887 names would cost seconds.
     """
     columns: dict[str, np.ndarray] = {}
-    for frame in bars.values():
-        window = frame[frame["date"] <= as_of]
-        if len(window) < M.MA_WINDOW:
-            continue
-        above = window["close"].to_numpy(float) > _sma(window["close"], M.MA_WINDOW).to_numpy(float)
-        columns[frame["date"].iloc[-1].isoformat()] = above[::21]
+    if features is not None:
+        for feat in features.by_code.values():  # type: ignore[attr-defined]
+            i = feat.index_before(as_of)
+            if i is None or i < M.MA_WINDOW - 1:
+                continue
+            # Keyed by the frame's own last date, exactly as the windowed pass:
+            # names sharing an archive end overwrite rather than double-count.
+            key = str(pd.Timestamp(feat.dates[-1]))[:10]
+            columns[key] = feat.above200[: i + 1][::21]
+    else:
+        for frame in bars.values():
+            window = frame[frame["date"] <= as_of]
+            if len(window) < M.MA_WINDOW:
+                continue
+            above = window["close"].to_numpy(float) > _sma(window["close"], M.MA_WINDOW).to_numpy(float)
+            columns[frame["date"].iloc[-1].isoformat()] = above[::21]
     if not columns:
         return 0.0
     length = min(len(v) for v in columns.values())

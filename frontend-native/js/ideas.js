@@ -65,6 +65,17 @@ function level(label, value, tone = "") {
     </div>`;
 }
 
+function gateValue(gate, value) {
+  if (value == null) return "—";
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  const unit = String(gate.unit || "");
+  if (unit.includes("share of universe")) return `${(n * 100).toFixed(1)}%`;
+  if (unit.includes("%")) return `${n.toFixed(2)}%`;
+  if (unit.includes("percentile")) return n.toFixed(1);
+  return n.toFixed(2);
+}
+
 function gateTable(gates) {
   if (!gates || !gates.length) return "";
   return `
@@ -76,8 +87,8 @@ function gateTable(gates) {
             const held = gate.history ? `${gate.history.held_sessions} sesi` : "—";
             return `<tr>
               <td><span class="idea-dot ${gate.passed ? "ok" : "no"}"></span>${esc(gate.label)}</td>
-              <td class="mono">${gate.value == null ? "—" : esc(String(gate.value))}</td>
-              <td class="mono">${gate.threshold == null ? "—" : esc(String(gate.threshold))}</td>
+              <td class="mono">${gateValue(gate, gate.value)}</td>
+              <td class="mono">${gateValue(gate, gate.threshold)}</td>
               <td class="mono">${esc(held)}</td>
             </tr>`;
           })
@@ -111,7 +122,7 @@ function details(idea) {
             <li><span>Size (rule)</span><b>${money(g.position_idr)}</b></li>
             <li><span>Risk</span><b>${money(g.max_loss_idr)}</b></li>
             <li><span>Hold max</span><b>${g.hold_bars == null ? "—" : `${g.hold_bars} sesi`}</b></li>
-            <li><span>Biaya bolak-balik</span><b>${g.friction ? `${g.friction.total_pct}%` : "0.50%"}</b></li>
+            <li><span>Biaya bolak-balik</span><b>${g.friction ? `${g.friction.total_pct}% <small style="color:var(--text-ghost)">(studi ${g.friction.study_model_pct}%)</small>` : "0.50%"}</b></li>
           </ul>
           ${
             d.ar
@@ -137,6 +148,12 @@ function details(idea) {
              <p class="fine">Tiap angka adalah jumlah kondisi yang benar pada sesi itu;
              yang terakhir adalah kondisi yang ditampilkan di atas.
              ${reason.entry_basis ? esc(reason.entry_basis) : ""}</p>`
+          : ""
+      }
+      ${
+        (d.risks || []).length
+          ? `<h4 style="margin-top:18px">Risiko</h4>
+             <ul class="idea-risks">${d.risks.map((risk) => `<li>${esc(risk)}</li>`).join("")}</ul>`
           : ""
       }
       ${

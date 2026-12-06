@@ -79,6 +79,7 @@ def _candidate_idea(
     cand: dict[str, Any],
     plan: dict[str, Any],
     panel: Any,
+    at: int | None,
     quality: dict[str, Any] | None,
     snapshot: dict[str, Any],
 ) -> dict[str, Any]:
@@ -94,6 +95,36 @@ def _candidate_idea(
         f"RS {float(cand.get('rs_rating') or 0):.0f}, volatility "
         f"{float(cand.get('vol20') or 0):.1f}% against {float(cand.get('vol20_median') or 0):.1f}%. "
         f"{quality_score}/5 confirmations."
+    )
+    risks: list[str] = []
+    friction = geometry.get("friction") or {}
+    over = friction.get("over_study_pct")
+    if isinstance(over, (int, float)) and over > 0:
+        risks.append(
+            f"Round-trip friction is {friction.get('total_pct')}% against the study's "
+            f"{friction.get('study_model_pct')}% model ({over:+.2f} pts)."
+        )
+    atr = float(panel.cap_atr_pct[at]) if panel is not None and at is not None else None
+    stop_pct = geometry.get("stop_pct")
+    if atr and atr > 0 and stop_pct:
+        risks.append(
+            f"The {stop_pct:.0f}% stop is {stop_pct / atr:.1f} ATR away "
+            f"(ATR {atr:.1f}% of price). A wide stop is wide risk, not a safe one."
+        )
+    participation = geometry.get("participation_pct")
+    if isinstance(participation, (int, float)):
+        risks.append(
+            f"The rule size is {participation:.2f}% of 60-session turnover; "
+            "above 2% the study refuses the name."
+        )
+    turnover = cand.get("turnover_idr")
+    if isinstance(turnover, (int, float)) and turnover < 1_000_000_000:
+        risks.append(
+            "Median turnover is under Rp1bn a day; a thin book can gap through the stop."
+        )
+    risks.append(
+        "The base rate is a searched study result, not a forecast. Read the caveat below "
+        "before sizing."
     )
     position = next(
         (p for p in snapshot.get("open_positions") or [] if p.get("ticker") == code), None
@@ -140,6 +171,7 @@ def _candidate_idea(
             "ar": reason.get("ar"),
             "levels": reason.get("levels"),
             "ranked": ranked,
+            "risks": risks,
             "paper": position,
             "source": plan.get("source"),
             "verdict": (plan.get("verdict") or {}).get("state"),
@@ -338,7 +370,7 @@ def build(
         panel = feat.get(code) if feat is not None else None
         at = panel.index(session) if panel is not None and session is not None else None
         quality = _quality(panel, at, float(item.get("rs_rating") or 0))
-        ideas.append(_candidate_idea(item, plan, panel, quality, paper_book))
+        ideas.append(_candidate_idea(item, plan, panel, at, quality, paper_book))
         seen.add(code)
 
     for item in plan.get("watchlist") or []:

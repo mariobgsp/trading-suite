@@ -355,7 +355,7 @@ consolidation's unused groups (`/api/overview`, `/api/intel`, `/api/screener`,
 | Endpoint | Notes |
 | --- | --- |
 | `GET /api/scanner` | every tradable name at one session: compact gate rows, the measured filter registry, universe counts and the index-context reading. `?as_of=` replays an earlier session |
-| `GET /api/ideas` | the Ideas board: plan candidates, watchlist triggers, paper positions, why/details and the measured confirmation lift |
+| `GET /api/ideas` | the Ideas board: plan candidates, watchlist triggers, paper positions, why/details and the measured confirmation lift. `?as_of=` replays a session |
 | `GET /api/ideas/{ticker}` | one idea, same why/details body |
 | `GET /api/plan` | the session's verdict, candidates, watchlist, ranked universe, evidence, IDX tables. `?as_of=` replays an earlier session, `?exit_method=` switches among measured exits |
 | `GET /api/plan/method` | rule definitions, the corrected row, the ladder, the horizon list, citations, robustness |

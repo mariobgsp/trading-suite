@@ -418,9 +418,12 @@ select { font-size: 11px; padding: 6px 8px; }
 .idea-details { border-top: 1px solid var(--border); padding-top: 10px; }
 .idea-details summary { cursor: pointer; font-family: ui-monospace, Menlo, monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--text-ghost); }
 .idea-detail-grid { display: grid; gap: 18px; margin-top: 12px; }
-@media (min-width: 700px) { .idea-detail-grid { grid-template-columns: 1.2fr 1fr; } }
 .idea-detail-grid h4 { margin: 0 0 8px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-ghost); }
-.idea-gates { width: 100%; font-size: 11px; }
+.idea-gates { width: 100%; font-size: 11px; table-layout: fixed; }
+.idea-gates th:first-child, .idea-gates td:first-child { width: 46%; }
+.idea-gates th:nth-child(2), .idea-gates td:nth-child(2) { width: 22%; }
+.idea-gates th:nth-child(3), .idea-gates td:nth-child(3) { width: 22%; }
+.idea-gates td { vertical-align: top; padding-right: 8px; }
 .idea-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--down); }
 .idea-dot.ok { background: var(--up); }
 .idea-quality { display: flex; gap: 10px; align-items: flex-start; margin-top: 10px; }
@@ -438,3 +441,5 @@ select { font-size: 11px; padding: 6px 8px; }
 .idea-run { display: flex; gap: 3px; }
 .idea-run span { width: 18px; padding: 3px 0; text-align: center; font-family: ui-monospace, Menlo, monospace; font-size: 9px; background: var(--panel-3); border: 1px solid var(--border); }
 .idea-details .fine { margin: 8px 0 0; }
+.idea-risks { margin: 0; padding-left: 18px; font-size: 11px; line-height: 1.6; color: var(--text-faint); }
+.idea-risks li { margin-bottom: 4px; }

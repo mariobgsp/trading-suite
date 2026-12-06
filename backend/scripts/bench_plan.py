@@ -95,6 +95,11 @@ def main() -> None:
     body = pplan_warm.as_dict() if hasattr(pplan_warm, "as_dict") else pplan_warm
     print(f"plan_total_warm  {ms:10.1f} ms  {_size(body)/1e6:6.2f} MB")
 
+    ms, detail = _time(lambda: P.detail("BBCA"))
+    print(f"detail_first     {ms:10.1f} ms  {_size(detail)/1e6:6.2f} MB")
+    ms, detail2 = _time(lambda: P.detail("BBRI"))
+    print(f"detail_second    {ms:10.1f} ms  {_size(detail2)/1e6:6.2f} MB")
+
 
 if __name__ == "__main__":
     main()

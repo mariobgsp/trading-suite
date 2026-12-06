@@ -36,6 +36,9 @@ class FrameFeatures:
     vol_med: np.ndarray
     vol_q40: np.ndarray
     turnover60: np.ndarray
+    volume_ratio: np.ndarray
+    close_location: np.ndarray
+    range20_pct: np.ndarray
     tradable: np.ndarray
     w_trend: np.ndarray
     cap_rsi2: np.ndarray
@@ -131,6 +134,20 @@ def build_frame(frame: pd.DataFrame) -> FrameFeatures:
     vol_q40 = vol_series.rolling(M.VOL_MEDIAN_WINDOW).quantile(0.40).to_numpy()
 
     turnover = (s * pd.Series(volume)).rolling(TURNOVER_WINDOW).median().to_numpy()
+    volume_median = pd.Series(volume).rolling(TURNOVER_WINDOW).median().to_numpy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        volume_ratio = np.where(
+            np.isfinite(volume_median) & (volume_median > 0), volume / volume_median, np.nan
+        )
+    span = high - low
+    with np.errstate(divide="ignore", invalid="ignore"):
+        close_location = np.where(np.isfinite(span) & (span > 0), (close - low) / span, 0.5)
+    hi20 = pd.Series(high).rolling(20).max().to_numpy()
+    lo20 = pd.Series(low).rolling(20).min().to_numpy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        range20_pct = np.where(
+            np.isfinite(lo20) & (lo20 > 0), 100.0 * (hi20 / lo20 - 1.0), np.nan
+        )
 
     moved = np.abs(np.diff(close, prepend=np.nan)) < 1e-9
     frozen = pd.Series(moved).expanding().mean().to_numpy()
@@ -173,6 +190,9 @@ def build_frame(frame: pd.DataFrame) -> FrameFeatures:
         vol_med=vol_med,
         vol_q40=vol_q40,
         turnover60=turnover,
+        volume_ratio=volume_ratio,
+        close_location=close_location,
+        range20_pct=range20_pct,
         tradable=tradable,
         w_trend=w_trend,
         cap_rsi2=rsi2,

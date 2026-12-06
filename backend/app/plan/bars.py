@@ -616,7 +616,7 @@ def default_source() -> BarsSource:
 # The snapshot is immutable while its stamp holds, so the file is keyed by that
 # stamp: a weekly sync produces a new key and the old file is pruned. Live and
 # merged sources are not cacheable - their data moves under the stamp.
-FRAME_CACHE_VERSION = "3"
+FRAME_CACHE_VERSION = "4"
 _FRAME_DIR = CACHE_DIR / "frames"
 
 

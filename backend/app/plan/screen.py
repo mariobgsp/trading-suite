@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from . import idx
+from . import detection as D
 from . import features as F
 from . import method as M
 from .bars import Frames
@@ -1531,6 +1532,23 @@ def scan_rows(
                     ) = support_resistance(frame, as_of)
                 except Exception as exc:  # noqa: BLE001 - see comment above
                     logger.debug("scan: no levels for %s (%s)", ticker, exc)
+        quality = None
+        if features is not None and as_of is not None:
+            panel = features.get(ticker)  # type: ignore[attr-defined]
+            at = panel.index(as_of) if panel is not None else None
+            if panel is not None and at is not None:
+                checks = D.quality_checks(panel, at, float(record["rs_rating"]))  # type: ignore[arg-type]
+                score = D.quality_score(checks)
+                confirmed = passed == 3 and all(
+                    check.passed for check in checks if check.key in D.CONFIRMED_KEYS
+                )
+                quality = {
+                    "score": score,
+                    "grade": D.quality_grade(score),
+                    "confirmed": confirmed,
+                }
+                if confirmed:
+                    screens.append("confirmed")
         rows.append(
             {
                 "ticker": ticker,
@@ -1547,6 +1565,7 @@ def scan_rows(
                 "vol20_threshold": round(float(gates["quiet_vol"].threshold or 0.0), 2),
                 "conditions_passed": passed,
                 "conditions": conditions,
+                "quality": quality,
                 "screens": screens,
                 "support": support,
                 "support_touches": support_touches,
@@ -1598,6 +1617,25 @@ def _cap_evidence(cap_evidence: dict[str, object] | None) -> dict[str, object] |
     }
 
 
+def _quality_evidence() -> dict[str, object] | None:
+    """The detection report's measured confirmed row, if it has been built."""
+    report = D.load_report()
+    base = (report.get("variants") or {}).get("all") or {}
+    chosen = (report.get("variants") or {}).get(str(report.get("selected") or "")) or {}
+    if chosen.get("win_rate") is None:
+        return None
+    return {
+        "win_rate": chosen.get("win_rate"),
+        "avg_ret_pct": chosen.get("avg_ret_pct"),
+        "trades": chosen.get("signals"),
+        "source": "scripts/detection_report.py",
+        "caveat": (
+            f"Replay of {base.get('signals', '—')} shipped-chain signals, entry at the "
+            f"next open, 13/35/95 exit, 0.50% round-trip cost. A filter, not a forecast."
+        ),
+    }
+
+
 def screen_registry(
     regime: Regime,
     rows: list[dict[str, object]],
@@ -1631,6 +1669,31 @@ def screen_registry(
                 "When it is shut this filter is empty, and the setup filter is watch-only."
             ),
             "measured": tier1_measured,
+        },
+        {
+            "key": "confirmed",
+            "label": "Terkonfirmasi",
+            "kind": "quality",
+            "active": True,
+            "count": counts["confirmed"],
+            "requires": [
+                "breakout",
+                "relative_strength",
+                "quiet_vol",
+                "close_strength",
+                "extension",
+            ],
+            "definition": (
+                "The three stock-level gates plus close strength (top 40% of the day's "
+                "range), not extended (≤5% above the 40-session high), and momentum in "
+                "the top 5% rather than the top 10%."
+            ),
+            "note": (
+                "A measured overlay on the unchanged chain: on 151 study signals it "
+                "raised the win rate from 76.2% to 84.9% (n=53) and the average net "
+                "trade from +2.22% to +5.38%."
+            ),
+            "measured": _quality_evidence(),
         },
         {
             "key": "tier1_setup",

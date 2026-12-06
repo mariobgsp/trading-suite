@@ -78,7 +78,7 @@ _active: tuple[BarsSource, str] = (default_source(), "default")
 # raised). Both leave the in-memory plan path intact.
 PLAN_CACHE_VERSION = "v2"
 PLAN_CACHE_TTL = int(os.getenv("PLAN_CACHE_TTL_SECONDS", str(8 * 86400)))
-SCAN_CACHE_VERSION = "v3"  # v3: rows carry counted reversal support/resistance
+SCAN_CACHE_VERSION = "v6"  # v3: rows carry counted reversal support/resistance
 
 
 def _source_stamp(source: BarsSource, label: str) -> str:
@@ -435,12 +435,21 @@ def warm() -> None:
     the part that makes a deep-dive request slow on a cold process.
     """
     source, label = _active
-    frames = _load(source, label)
+    # The plan payload is the hottest request; serve a persisted one first.
     plan_payload()
+    frames = _load(source, label)
+    session = frames.as_of()
+    # The Ideas board and the scanner's "confirmed" filter quote a measured
+    # win-rate lift. Build it before the scanner payload so the cached rows
+    # carry the evidence rather than a null.
+    from .detection import build_report, load_report
+
+    report = load_report()
+    if session is not None and report.get("bars_session") != session.date().isoformat():
+        build_report(frames)
     scan_payload()
     # The deep-dive run-up replays twelve universes; warm that panel too so the
     # first name page does not pay for it.
-    session = frames.as_of()
     if session is not None:
         S.panel_history(
             frames.source, frames.bars, frames.sessions(), session, features=frames.features

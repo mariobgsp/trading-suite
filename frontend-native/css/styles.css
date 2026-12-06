@@ -392,3 +392,49 @@ select { font-size: 11px; padding: 6px 8px; }
 .preset { border: 1px solid var(--border); background: none; padding: 4px 10px; font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--text-dim); cursor: pointer; }
 .preset:hover { color: var(--text); }
 .preset[aria-pressed="true"] { border-color: var(--text); color: var(--text); }
+
+/* ── Ideas ─────────────────────────────────────────────────────────── */
+.idea-summary { display: flex; gap: 24px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; margin-top: 18px; }
+.idea-summary-copy { margin: 6px 0 0; max-width: 68ch; font-size: 13px; line-height: 1.7; color: var(--text-faint); }
+.idea-summary-copy b { color: var(--text); }
+.idea-summary-counts { display: flex; gap: 18px; flex-wrap: wrap; font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--text-ghost); }
+.idea-summary-counts b { display: block; font-size: 22px; color: var(--text); font-family: var(--font-display, inherit); }
+.idea-grid { display: grid; gap: 14px; }
+@media (min-width: 1000px) { .idea-grid { grid-template-columns: 1fr 1fr; } }
+.idea { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+.idea-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.idea-head-right { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.idea-ticker { font-family: var(--font-display, inherit); font-size: 22px; font-weight: 700; letter-spacing: 0.02em; color: var(--text); text-decoration: none; }
+.idea-ticker:hover { text-decoration: underline; }
+.idea-name { display: block; margin-top: 2px; font-size: 11px; color: var(--text-ghost); }
+.idea-levels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); }
+@media (min-width: 700px) { .idea-levels { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.idea-level { background: var(--panel); padding: 8px 10px; }
+.idea-level span { display: block; font-size: 9px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-ghost); }
+.idea-level b { display: block; margin-top: 2px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--text); }
+.idea-level b.up { color: var(--up); }
+.idea-level b.down { color: var(--down); }
+.idea-why { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text-dim); }
+.idea-details { border-top: 1px solid var(--border); padding-top: 10px; }
+.idea-details summary { cursor: pointer; font-family: ui-monospace, Menlo, monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--text-ghost); }
+.idea-detail-grid { display: grid; gap: 18px; margin-top: 12px; }
+@media (min-width: 700px) { .idea-detail-grid { grid-template-columns: 1.2fr 1fr; } }
+.idea-detail-grid h4 { margin: 0 0 8px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-ghost); }
+.idea-gates { width: 100%; font-size: 11px; }
+.idea-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--down); }
+.idea-dot.ok { background: var(--up); }
+.idea-quality { display: flex; gap: 10px; align-items: flex-start; margin-top: 10px; }
+.idea-grade { font-family: var(--font-display, inherit); font-size: 26px; font-weight: 700; line-height: 1; }
+.idea-grade small { font-size: 10px; color: var(--text-ghost); font-family: ui-monospace, Menlo, monospace; }
+.idea-checks { list-style: none; margin: 0; padding: 0; font-size: 10.5px; }
+.idea-check { display: grid; grid-template-columns: 12px 1fr; gap: 4px 6px; margin-bottom: 5px; }
+.idea-check i { font-style: normal; color: var(--down); }
+.idea-check.ok i { color: var(--up); }
+.idea-check small { grid-column: 2; color: var(--text-ghost); line-height: 1.4; }
+.idea-list { list-style: none; margin: 0; padding: 0; font-size: 11px; }
+.idea-list li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.idea-list li span { color: var(--text-ghost); }
+.idea-list li b { font-family: ui-monospace, Menlo, monospace; }
+.idea-run { display: flex; gap: 3px; }
+.idea-run span { width: 18px; padding: 3px 0; text-align: center; font-family: ui-monospace, Menlo, monospace; font-size: 9px; background: var(--panel-3); border: 1px solid var(--border); }
+.idea-details .fine { margin: 8px 0 0; }

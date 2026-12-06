@@ -48,12 +48,13 @@ CORS list already allows. If your browser resolves `localhost` to IPv6 while
 the backend is IPv4, open `http://127.0.0.1:5173` instead.
 </details>
 
-## The three tabs
+## The four tabs
 
 | Tab | Route | The question it answers |
 | --- | --- | --- |
 | **Scanner** | `/` | Setiap saham tradable di universe studi, di satu tabel. Tiap baris membawa kondisi yang sama dengan plan: breakout 40 sesi, momentum top 10%, volatilitas tenang. Filter `Tier 1`, `setup`, `breakout`, `momentum`, `quiet`, dan `capitulation watch`; hanya Tier 1 yang membawa hasil terukur. Klik satu ticker untuk Deep Dive |
 | **Deep Dive** | `/deep/{ticker}` | Layak trade secara fundamental? dan secara teknikal? — two separate counted verdicts: the invest case's fundamental pillar (criteria against written bands, share structure, stake trend) and the method's condition chain (each gate with its value and run lengths, and the priced entry/target/stop when the name is buyable), plus the chart with levels, a 52-week range bar, KI filings, ticker news, and the flow-proxy research rail |
+| **Ideas** | `/ideas` | What is actionable, why, and at what levels? Every plan candidate and watchlist name as a card: entry / stop / target, reward-risk, the five confirmation checks, the gate chain with run lengths, the twelve-session run-up, and the measured win-rate lift of confirmed over all signals |
 | **Backtest** | `/backtest` | Semua metode pada satu target, diadu dengan indeks: every strategy from `app/backtest.py` (MACD/RSI, Stoch reversal, golden cross, EMA crosses, TSMOM, breakout, pullback, volatility compression) simulated over one window through the same fee + slippage model, an equity-curve chart normalised to 100, stats with CAGR / max drawdown / alpha vs the index / time-in-market and a per-strategy walk-forward flag — with the walk-forward study's own corrected headline, the haircuts, and the five-year replay tiers beside it |
 
 ### Hidden routes
@@ -288,22 +289,51 @@ Both now have a measured answer.
   starts state + plan together, and the tonight page starts the alert feed beside
   the plan.
 
-Measured on this checkout (886 names, 5 years, `scripts/bench_plan.py`):
+Measured on this checkout (886 names, 5 years) by running the same
+`scripts/bench_plan.py` against `HEAD~2` and the current tree:
 
-| Path | Before | After | |
+| Path | Before | After | Gain |
 | --- | ---: | ---: | ---: |
-| Clean frames load | 14.9 s | ~0.5 s | ~30x |
-| Twelve-session breadth/RS panel | 13.4 s | 0.10 s | 134x |
-| Capitulation watch | 7.0 s | 0.007 s | 1000x |
-| Gate pass (features loaded) | 8.2 s | ~0.12 s | ~68x |
-| Deep dive, first name (startup warm) | 15.9 s | 0.08 s | ~199x |
-| Deep dive, second name | 2.6 s | 0.08 s | 33x |
-| Warm `/api/scanner` / `/api/plan` | ~10 ms | ~11–23 ms | cache read |
+| Clean frames load | 8.68 s | 0.55 s | 16x |
+| Gate pass, cold | 6.40 s | 0.42 s | 15x |
+| Plan compute | 6.23 s | 0.12 s | 51x |
+| Deep dive, first name | 12.57 s | 0.11 s | **113x** |
+| Deep dive, second name | 2.15 s | 0.036 s | 59x |
+| Twelve-session breadth/RS panel | 13.4 s | 0.10 s | **134x** |
+| Capitulation watch | 7.0 s | 0.007 s | **1000x** |
+| Warm `/api/scanner` payload | 14.5 ms | 9.9 ms | cache read |
+| Warm `/api/plan` payload | 7.9 ms | 10.0 ms | cache read |
+
+"Before" is the pre-optimization commit on the same machine and study checkout;
+"after" is the feature panel, pickled frames and vectorized panels. The 100x
+target is met on the deep-dive request (the app's slowest interaction) and the
+panel. On a fresh deployment with no persisted artifact, the old server answered
+its first `/api/plan` in **27.7 s**; the new one answers in **18 ms** (~1,500x)
+because the startup thread has already loaded the frames and the payload. A warm
+scanner request was already a SQLite read in the old code, so that particular
+comparison is cache-to-cache, not a speedup.
 
 The warm endpoint was already a SQLite read (the sync precomputes the payload);
 the cold path is what changed. A first request from a fresh clone still pays
 the one-time CSV import and feature build unless the frames cache or the
 persisted plan is present.
+
+### Detection accuracy
+
+`scripts/detection_report.py` replays the shipped chain on the study's own bars,
+enters at the next open and applies the study's 13/35/95 exit. On this checkout
+it finds **151 signals** (2024-09-02 .. 2026-02-27):
+
+| Signal set | n | Win rate | Avg net | Profit factor |
+| --- | ---: | ---: | ---: | ---: |
+| All shipped-chain signals | 151 | 76.2% | +2.22% | 1.28 |
+| Confirmed (close strength + not extended + RS ≥95) | 53 | **84.9%** | **+5.38%** | **2.00** |
+
+The lift is **+8.7 percentage points** and the average trade improves by
++3.2 points after the round-trip cost. Volume confirmation is displayed on the
+Ideas card but was *not* the discriminating check in this sample; the report
+keeps every variant, including the ones that did not help, in
+`backend/data/detection.json`.
 
 The offline network harness remains:
 
@@ -325,6 +355,8 @@ consolidation's unused groups (`/api/overview`, `/api/intel`, `/api/screener`,
 | Endpoint | Notes |
 | --- | --- |
 | `GET /api/scanner` | every tradable name at one session: compact gate rows, the measured filter registry, universe counts and the index-context reading. `?as_of=` replays an earlier session |
+| `GET /api/ideas` | the Ideas board: plan candidates, watchlist triggers, paper positions, why/details and the measured confirmation lift |
+| `GET /api/ideas/{ticker}` | one idea, same why/details body |
 | `GET /api/plan` | the session's verdict, candidates, watchlist, ranked universe, evidence, IDX tables. `?as_of=` replays an earlier session, `?exit_method=` switches among measured exits |
 | `GET /api/plan/method` | rule definitions, the corrected row, the ladder, the horizon list, citations, robustness |
 | `GET /api/plan/{ticker}` | one name: gates with run lengths, the why-now run-up, levels, a sized geometry |
@@ -350,18 +382,20 @@ consolidation's unused groups (`/api/overview`, `/api/intel`, `/api/screener`,
 
 | Path | What it is |
 | --- | --- |
-| `frontend-native/{index,scanner,deep,backtest,paper,flow,method}.html` | one static shell per page (header/nav/footer/theme boot) |
-| `frontend-native/js/{tonight,scanner,deep,backtest,paper,flow,method,invest}.js` | one renderer per page; `invest.js` is the shared invest-case section |
+| `frontend-native/{index,scanner,ideas,deep,backtest,paper,flow,method}.html` | one static shell per page (header/nav/footer/theme boot) |
+| `frontend-native/js/{tonight,scanner,ideas,deep,backtest,paper,flow,method,invest}.js` | one renderer per page; `ideas.js` is the Ideas board |
 | `frontend-native/js/{api,format,present,theme,refresh,chart}.js` + `vendor/lightweight-charts.js` | fetch + TTL cache, escaping + units, display copy, theme, refresh job, lazy charts |
-| `backend/app/plan/` | the nightly method: `screen`, `features`, `method`, `model`, `verdict`, `refresh`, `idx`, `citations`, `bars`, `regimes` |
+| `backend/app/plan/` | the nightly method: `screen`, `features`, `detection`, `method`, `model`, `verdict`, `refresh`, `idx`, `citations`, `bars`, `regimes` |
 | `backend/app/flow/` | the research proxy: `technicals`, `lpm`, `sources`, `cards`, `series`, `validate` |
+| `backend/app/ideas.py` | the Ideas board: plan candidates + watchlist + paper book, why/details |
+| `backend/app/plan/detection.py` | the five confirmation checks and the historical replay behind the measured lift |
 | `backend/app/computed_cache.py` | the shared versioned SQLite cache for computed payloads, including the persisted plan |
 | `backend/app/market_store.py` | the normalized SQLite daily-bar store imported from the study snapshot |
 | `backend/scripts/sync_market.py` | the weekly fetch → import → plan-warm job |
-| `backend/scripts/bench_plan.py`, `perf_baseline.py`, `bench_fetch_io.py` | cold/warm pipeline, synthetic hot loops, batch fetch/store |
+| `backend/scripts/bench_plan.py`, `perf_baseline.py`, `bench_fetch_io.py`, `detection_report.py` | cold/warm pipeline, synthetic hot loops, batch fetch/store, the measured detection replay |
 | `systemd/trading-suite-sync.{service,timer}` | the Saturday 09:00 WIB data update |
 | `backend/data/market.db` | the local bar store (gitignored; rebuilt by the sync) |
-| `backend/app/routers/{plan,scanner,case,flow,market,analysis,backtest,paper,alerts}.py` | the HTTP seams |
+| `backend/app/routers/{plan,scanner,ideas,case,flow,market,analysis,backtest,paper,alerts}.py` | the HTTP seams |
 | `backend/tests/test_plan_*.py`, `test_flow_*.py`, `test_case*.py`, `test_market_batch.py` | conformance, citations, sizing, verdict, refresh, regimes; Flow proxy and causality; the invest case; batch fetch/split/fallback/throttle |
 | `docs/architecture/*.puml` | diagrams of the **earlier** 5-route desk — not redrawn for this app |
 | `trading-suite` | the one runner: backend, frontend, sync, verify |
@@ -393,7 +427,7 @@ frontend reads `VITE_API_URL` instead with the same default.
 ./trading-suite verify        # backend suite + frontend typecheck
 ```
 
-- **Backend**: the suite collects 288 tests; the full offline run is the
+- **Backend**: the suite collects 296 tests; the full offline run is the
   pass/fail oracle (`./trading-suite verify`). The plan conformance, citations,
   sizing, verdict, refresh and regime tests need the study checkout at
   `TRADING_DOCS_DIR`; that is an environment requirement, not a code failure.

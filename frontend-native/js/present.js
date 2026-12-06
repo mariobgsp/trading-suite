@@ -113,6 +113,11 @@ export function screenCopy(key, fallback) {
       label: "Lolos semua aturan",
       meaning: "Lolos semua syarat saham dan kondisi pasar sedang mengizinkan.",
     },
+    confirmed: {
+      label: "Terkonfirmasi",
+      meaning:
+        "Lolos rantai saham dan tiga konfirmasi yang menaikkan win rate terukur: close strength, tidak extended, dan RS 95+.",
+    },
     tier1_setup: {
       label: "Hampir lolos",
       meaning: "Semua syarat saham sudah lolos; tinggal menunggu kondisi pasar membuka.",

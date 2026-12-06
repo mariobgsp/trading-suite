@@ -90,7 +90,7 @@ function screenNote() {
       <p class="fine" style="margin-top:4px;font-size:11px">${esc(screen.definition)}</p>
       <p class="fine" style="margin-top:4px;font-size:11px">${esc(screen.note)}</p>
       ${screen.measured ? `<p class="mono" style="margin-top:8px;font-size:10px;line-height:1.7;color:var(--text-faint)">
-        ${screen.kind === "strategy" ? "Terukur" : "Sapuan"}: <b style="color:var(--text-dim)">${pct(screen.measured.win_rate ?? screen.measured.sweep_win_rate, 1)} menang /
+        ${screen.kind === "strategy" ? "Terukur" : screen.kind === "quality" ? "Konfirmasi" : "Sapuan"}: <b style="color:var(--text-dim)">${pct(screen.measured.win_rate ?? screen.measured.sweep_win_rate, 1)} menang /
         ${((screen.measured.avg_ret_pct ?? screen.measured.sweep_avg_ret_pct ?? 0) >= 0 ? "+" : "")}${(screen.measured.avg_ret_pct ?? screen.measured.sweep_avg_ret_pct ?? 0).toFixed(2)}%</b>
         (${idr(screen.measured.trades ?? screen.measured.sweep_trades ?? 0)} transaksi)
         ${screen.measured.holdout_win_rate != null ? ` · holdout ${pct(screen.measured.holdout_win_rate, 1)} menang` : ""}.

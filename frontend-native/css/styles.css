@@ -394,6 +394,9 @@ select { font-size: 11px; padding: 6px 8px; }
 .preset[aria-pressed="true"] { border-color: var(--text); color: var(--text); }
 
 /* ── Ideas ─────────────────────────────────────────────────────────── */
+.idea-alert { margin-top: 18px; border-color: var(--down); background: var(--down-dim); display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; line-height: 1.6; }
+.idea-alert b { color: var(--down); }
+.idea-alert span { color: var(--text-dim); }
 .idea-summary { display: flex; gap: 24px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; margin-top: 18px; }
 .idea-summary-copy { margin: 6px 0 0; max-width: 68ch; font-size: 13px; line-height: 1.7; color: var(--text-faint); }
 .idea-summary-copy b { color: var(--text); }

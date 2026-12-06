@@ -246,9 +246,15 @@ function render(root) {
       : list.length === 0
         ? `<p class="card pad mono" style="color:var(--text-faint)">Tidak ada ide dengan status itu.</p>`
         : `<div class="idea-grid">${list.map(card).join("")}</div>`;
+  const verdict = p.verdict || {};
+  const alert =
+    verdict.state === "DATA_UNSAFE"
+      ? `<div class="card pad idea-alert"><b>Data tidak aman — tidak ada tiket.</b>
+           <span>${esc(verdict.headline || "")} ${esc(verdict.detail || "")}</span></div>`
+      : "";
   setHTML(
     root,
-    `${HEADER}${section({ id: "ideas", title: "Sesi " + esc(p.session_label || p.as_of || ""), subtitle: "Satu baris per nama; expand untuk kenapa dan detail.", body: summary(p) + `<div class="chips" style="margin:18px 0">${buttons}</div>` + empty })}`,
+    `${HEADER}${section({ id: "ideas", title: "Sesi " + esc(p.session_label || p.as_of || ""), subtitle: "Satu baris per nama; expand untuk kenapa dan detail.", body: alert + summary(p) + `<div class="chips" style="margin:18px 0">${buttons}</div>` + empty })}`,
   );
   for (const button of root.querySelectorAll("[data-filter]")) {
     button.addEventListener("click", () => {

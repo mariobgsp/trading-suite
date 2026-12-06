@@ -15,16 +15,22 @@ plus the benchmark, sorted ascending by date, with no NaN closes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
+import pickle
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from functools import lru_cache
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import pandas as pd
+
+from app.config import CACHE_DIR
 
 from .method import DOCS_DIR
 
@@ -157,6 +163,14 @@ class Frames:
     # silently dropped rows would move breadth without saying so.
     live_appended: int = 0
     partial_bars_rejected: int = 0
+    # Precomputed causal columns (app.plan.features). Attached on load or built
+    # lazily by the screen; None means "compute the old windowed way".
+    features: Any = None
+    _as_of_done: bool = field(default=False, repr=False, compare=False)
+    _as_of_value: pd.Timestamp | None = field(default=None, repr=False, compare=False)
+    _coverage_cache: dict[int, dict[pd.Timestamp, int]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     @property
     def codes(self) -> list[str]:
@@ -183,17 +197,25 @@ class Frames:
         strong - it says the download is unfinished. The anchor is therefore the
         last session covered by at least `COVERAGE_FLOOR` of the universe.
         """
+        if self._as_of_done:
+            return self._as_of_value
         last = self.last_session()
         if last is None:
             return None
         counts = self.coverage()
         if not counts:
+            self._as_of_done = True
+            self._as_of_value = last
             return last
         typical = float(_median(list(counts.values())))
         floor = typical * COVERAGE_FLOOR
         for session in sorted(counts, reverse=True):
             if counts[session] >= floor:
+                self._as_of_done = True
+                self._as_of_value = session
                 return session
+        self._as_of_done = True
+        self._as_of_value = last
         return last
 
     def last_session(self) -> pd.Timestamp | None:
@@ -212,12 +234,16 @@ class Frames:
 
     def coverage(self, sessions: int = 90) -> dict[pd.Timestamp, int]:
         """How many names have a bar on each of the last `sessions` sessions."""
+        cached = self._coverage_cache.get(sessions)
+        if cached is not None:
+            return cached
         counts: dict[pd.Timestamp, int] = {}
         for frame in self.bars.values():
             if frame.empty:
                 continue
             for stamp in pd.to_datetime(frame["date"]).tail(sessions):
                 counts[stamp] = counts.get(stamp, 0) + 1
+        self._coverage_cache[sessions] = counts
         return counts
 
     def coverage_on(self, session: pd.Timestamp) -> int:
@@ -264,6 +290,8 @@ class StudyBars:
     `codes=None` means every code in the manifest. The manifest is also the
     provenance: it carries the per-file sha256 the study verified.
     """
+
+    cacheable = True
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = Path(root) if root else DOCS_DIR
@@ -355,6 +383,8 @@ class StoreBars:
     snapshot id so the plan artifact and the UI can name the exact data.
     """
 
+    cacheable = True
+
     def __init__(self) -> None:
         from app import market_store
 
@@ -404,6 +434,8 @@ class LiveBars:
     Fan-out is the same `ThreadPoolExecutor` shape the screener already uses,
     so a universe scan costs the cache and not the upstream.
     """
+
+    cacheable = False
 
     def __init__(self, period: str = "5y", workers: int = 8) -> None:
         self.period = period
@@ -577,3 +609,98 @@ def default_source() -> BarsSource:
     if study.manifest_path.exists():
         return study
     return LiveBars()
+
+
+# ── the frame cache ──────────────────────────────────────────────────────────
+# Reading 886 CSVs takes ~15 seconds; unpickling the cleaned frames takes ~0.1.
+# The snapshot is immutable while its stamp holds, so the file is keyed by that
+# stamp: a weekly sync produces a new key and the old file is pruned. Live and
+# merged sources are not cacheable - their data moves under the stamp.
+FRAME_CACHE_VERSION = "4"
+_FRAME_DIR = CACHE_DIR / "frames"
+
+
+def _frame_cache_path(source: BarsSource) -> Path | None:
+    expected = getattr(source, "cacheable", False)
+    if not expected or os.getenv("PLAN_FRAME_CACHE", "1") in {"0", "false", "False"}:
+        return None
+    stamp = getattr(source, "stamp", None)
+    if not callable(stamp):
+        return None
+    try:
+        raw = f"{FRAME_CACHE_VERSION}|{type(source).__name__}|{stamp()}"
+    except Exception as exc:  # noqa: BLE001 - a stamp failure is not fatal
+        log.warning("frames: unstampable source %r: %s", type(source).__name__, exc)
+        return None
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+    return _FRAME_DIR / f"{digest}.pkl"
+
+
+def _attach_features(frames: Frames) -> None:
+    if frames.features is not None:
+        return
+    try:
+        from .features import Features
+
+        frames.features = Features.build(frames.bars)
+    except Exception as exc:  # noqa: BLE001 - fall back to the windowed code
+        log.warning("frames: feature build failed, using windowed path: %s", exc)
+        frames.features = None
+
+
+def _prune_frames(keep: int = 2) -> None:
+    try:
+        files = sorted(_FRAME_DIR.glob("*.pkl"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        for old in files[keep:]:
+            old.unlink(missing_ok=True)
+    except OSError as exc:  # noqa: BLE001 - pruning must not break a load
+        log.debug("frames: prune failed: %s", exc)
+
+
+def load_frames(source: BarsSource) -> Frames:
+    """Load a source's frames, preferring the pickled snapshot when it is valid."""
+    path = _frame_cache_path(source)
+    if path is not None and path.exists():
+        try:
+            with path.open("rb") as fh:
+                cached = pickle.load(fh)
+            if isinstance(cached, Frames):
+                if cached.features is None:
+                    _attach_features(cached)
+                if not cached._as_of_done:
+                    cached.as_of()
+                    cached.coverage()
+                _save_frames(path, cached)
+                log.info("frames: cache hit %s", path.name)
+                return cached
+        except Exception as exc:  # noqa: BLE001 - a corrupt cache is just a miss
+            log.warning("frames: unreadable cache %s, rebuilding: %s", path.name, exc)
+
+    started = time.perf_counter()
+    frames = source.load(None)
+    _attach_features(frames)
+    # Pay the coverage scan once, at build time: the session anchor and its
+    # coverage map are part of the snapshot, and a loaded cache should not
+    # repeat a two-second pass before its first answer.
+    try:
+        frames.as_of()
+        frames.coverage()
+    except Exception as exc:  # noqa: BLE001 - a cache without the anchor still loads
+        log.debug("frames: anchor unavailable: %s", exc)
+    if path is not None:
+        _save_frames(path, frames)
+        elapsed = time.perf_counter() - started
+        log.info("frames: built %s in %.2fs", path.name, elapsed)
+    return frames
+
+
+def _save_frames(path: Path, frames: Frames) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("wb") as fh:
+            pickle.dump(frames, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, path)
+        _prune_frames()
+    except (OSError, pickle.PickleError) as exc:  # noqa: BLE001 - cache is optional
+        log.warning("frames: write failed: %s", exc)

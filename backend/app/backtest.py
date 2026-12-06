@@ -9,7 +9,7 @@ canonical implementation:
 - bot-trading-simulator/core/backtester.py (concepts: equity curve,
   per-trade records, fee/slippage model)
 
-Indicators delegate to the canonical core/indicators.py.
+Indicator math lives in app.indicators.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ import pandas as pd
 
 from app import costs
 from app.indicators import history_to_frame
-from core.indicators import ema, macd, sma, stochastic_oscillator
-from core.indicators import rsi as _rsi
+from app.indicators import ema, macd, sma, stochastic_oscillator
+from app.indicators import rsi as _rsi
 
 STOP_LOSS_PCT = 0.05
 TRAILING_STOP_PCT = 0.10

@@ -188,6 +188,20 @@ def main(argv: list[str] | None = None) -> int:
                 result["plan_error"] = str(exc)
                 print(f"plan warm failed: {exc}", file=sys.stderr)
                 return 1
+            # The Ideas page quotes a measured win-rate lift; refresh it with
+            # the same bars the plan just used.
+            try:
+                from app.plan import _active, _load, detection
+
+                report = detection.build_report(_load(*_active))
+                result["detection"] = {
+                    "signals": report.get("signals"),
+                    "selected": report.get("selected"),
+                    "uplift_win_rate": report.get("uplift_win_rate"),
+                }
+            except Exception as exc:  # noqa: BLE001 - the plan is still usable
+                result["detection_error"] = str(exc)
+                print(f"detection report failed: {exc}", file=sys.stderr)
 
         # The paper book runs here and nowhere else: orders come from the plan
         # just warmed, settlement fills them at the session open that arrived in

@@ -79,6 +79,7 @@
       else if (base === "/name" && rest) target = "/deep.html?ticker=" + encodeURIComponent(rest.toUpperCase());
       else if (retired[path] !== undefined || retired[base] !== undefined) target = retired[path] !== undefined ? retired[path] : retired[base];
       else if (base === "/scanner") target = "/scanner.html";
+      else if (base === "/ideas") target = "/ideas.html";
       else if (base === "/backtest") target = "/backtest.html";
       else if (base === "/method") target = "/method.html";
       else if (base === "/paper") target = "/paper.html";

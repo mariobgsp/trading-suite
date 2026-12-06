@@ -1,11 +1,3 @@
-"""Unified technical-indicator service.
-
-The five source repos each reimplemented RSI/MACD/OBV/VWAP etc. (confirmed
-duplication).  This service delegates to bot-trading-simulator's canonical
-`core/indicators.py` (1041 LOC, the most complete set) as the single source
-of truth, and exposes clean JSON-friendly results for the API layer.
-"""
-
 from __future__ import annotations
 
 import math
@@ -14,20 +6,126 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from core.indicators import (
-    ad_line,
-    atr,
-    cmf,
-    ema,
-    macd,
-    mfi,
-    obv,
-    psar,
-    rsi,
-    sma,
-    stochastic_oscillator,
-    vwap,
-)
+
+def sma(series: pd.Series, period: int) -> pd.Series:
+    return series.rolling(window=period, min_periods=period).mean()
+
+def ema(series: pd.Series, period: int) -> pd.Series:
+    return series.ewm(span=period, adjust=False).mean()
+
+def atr(df: pd.DataFrame, period: int=14) -> pd.Series:
+    high = df['High']
+    low = df['Low']
+    prev_close = df['Close'].shift(1)
+    tr1 = high - low
+    tr2 = (high - prev_close).abs()
+    tr3 = (low - prev_close).abs()
+    true_range = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    return true_range.rolling(window=period, min_periods=period).mean()
+
+def rsi(series: pd.Series, period: int=14) -> pd.Series:
+    delta = series.diff()
+    gain = delta.where(delta > 0, 0.0)
+    loss = (-delta).where(delta < 0, 0.0)
+    avg_gain = gain.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+    return 100.0 - 100.0 / (1.0 + rs)
+
+def macd(series: pd.Series, fast: int=12, slow: int=26, signal: int=9) -> tuple[pd.Series, pd.Series, pd.Series]:
+    ema_fast = ema(series, fast)
+    ema_slow = ema(series, slow)
+    macd_line = ema_fast - ema_slow
+    signal_line = ema(macd_line, signal)
+    macd_hist = macd_line - signal_line
+    return (macd_line, signal_line, macd_hist)
+
+def stochastic_oscillator(df: pd.DataFrame, k_period: int=14, d_period: int=3, smooth_k: int=3) -> tuple[pd.Series, pd.Series]:
+    lowest_low = df['Low'].rolling(k_period).min()
+    highest_high = df['High'].rolling(k_period).max()
+    raw_k = (df['Close'] - lowest_low) / (highest_high - lowest_low) * 100
+    raw_k = raw_k.replace([float('inf'), float('-inf')], 50.0).fillna(50.0)
+    k = raw_k.rolling(smooth_k).mean()
+    d = k.rolling(d_period).mean()
+    return (k, d)
+
+def cmf(df: pd.DataFrame, period: int=20) -> pd.Series:
+    mfv = (df['Close'] - df['Low'] - (df['High'] - df['Close'])) / (df['High'] - df['Low']).replace(0, np.nan)
+    mf_vol = mfv * df['Volume']
+    return mf_vol.rolling(window=period).sum() / df['Volume'].rolling(window=period).sum()
+
+def mfi(df: pd.DataFrame, period: int=14) -> pd.Series:
+    tp = (df['High'] + df['Low'] + df['Close']) / 3.0
+    raw_mf = tp * df['Volume']
+    tp_change = tp.diff()
+    pos = raw_mf.where(tp_change > 0, 0.0).rolling(period).sum()
+    neg = raw_mf.where(tp_change < 0, 0.0).rolling(period).sum()
+    ratio = pos / neg.replace(0, np.nan)
+    return 100.0 - 100.0 / (1.0 + ratio)
+
+def ad_line(df: pd.DataFrame) -> pd.Series:
+    hl_range = (df['High'] - df['Low']).replace(0, np.nan)
+    mfm = (df['Close'] - df['Low'] - (df['High'] - df['Close'])) / hl_range
+    mfv = mfm.fillna(0.0) * df['Volume']
+    return mfv.cumsum()
+
+def psar(df: pd.DataFrame, af_start: float=0.02, af_step: float=0.02, af_max: float=0.2) -> pd.Series:
+    high = df['High'].to_numpy(dtype=float)
+    low = df['Low'].to_numpy(dtype=float)
+    close = df['Close'].to_numpy(dtype=float)
+    n = len(high)
+    out = np.full(n, np.nan)
+    if n < 2:
+        return pd.Series(out, index=df.index)
+    sar = low[0]
+    ep = high[0]
+    af = af_start
+    trend = 1
+    out[0] = sar
+    for i in range(1, n):
+        sar = sar + af * (ep - sar)
+        if trend == 1:
+            if i >= 2:
+                sar = min(sar, low[i - 2])
+            sar = min(sar, low[i - 1])
+            if low[i] < sar:
+                trend = -1
+                sar = ep
+                ep = low[i]
+                af = af_start
+            elif high[i] > ep:
+                ep = high[i]
+                af = min(af + af_step, af_max)
+        else:
+            if i >= 2:
+                sar = max(sar, high[i - 2])
+            sar = max(sar, high[i - 1])
+            if high[i] > sar:
+                trend = 1
+                sar = ep
+                ep = high[i]
+                af = af_start
+            elif low[i] < ep:
+                ep = low[i]
+                af = min(af + af_step, af_max)
+        out[i] = sar
+    return pd.Series(out, index=df.index)
+
+def obv(df: pd.DataFrame) -> pd.Series:
+    close = df['Close']
+    volume = df['Volume']
+    direction = close.diff().apply(lambda x: 1 if x > 0 else -1 if x < 0 else 0)
+    return (volume * direction).cumsum()
+
+def vwap(df: pd.DataFrame, period: int=20) -> pd.Series:
+    typical_price = (df['High'] + df['Low'] + df['Close']) / 3
+    vol = df['Volume']
+    tp_vol = typical_price * vol
+    cum_tp_vol = tp_vol.rolling(period).sum()
+    cum_vol = vol.rolling(period).sum()
+    return cum_tp_vol / cum_vol.replace(0, float('nan'))
+
+
 
 
 def _clean_series(s: pd.Series) -> list[Any]:
@@ -45,7 +143,7 @@ def history_to_frame(history: list[dict[str, Any]]) -> pd.DataFrame:
     """Convert the market-service history records into a DataFrame.
 
     Uses the canonical uppercase column contract (Open/High/Low/Close/Volume)
-    expected by core/indicators.py.
+    expected by app.indicators.
     """
     df = pd.DataFrame(history)
     if df.empty:

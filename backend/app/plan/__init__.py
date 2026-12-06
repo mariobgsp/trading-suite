@@ -41,6 +41,7 @@ from .bars import (
     Frames,
     default_source,
     expected_last_session,
+    load_frames,
 )
 from .model import Candidate, Evidence, Gate, Plan, Regime, WatchItem
 
@@ -54,7 +55,7 @@ _frames_cache: dict[str, Frames] = {}
 def _load(source: BarsSource, label: str) -> Frames:
     with _lock:
         if label not in _frames_cache:
-            _frames_cache[label] = source.load(None)  # type: ignore[arg-type]
+            _frames_cache[label] = load_frames(source)
     return _frames_cache[label]
 
 
@@ -77,7 +78,7 @@ _active: tuple[BarsSource, str] = (default_source(), "default")
 # raised). Both leave the in-memory plan path intact.
 PLAN_CACHE_VERSION = "v2"
 PLAN_CACHE_TTL = int(os.getenv("PLAN_CACHE_TTL_SECONDS", str(8 * 86400)))
-SCAN_CACHE_VERSION = "v3"  # v3: rows carry counted reversal support/resistance
+SCAN_CACHE_VERSION = "v6"  # v3: rows carry counted reversal support/resistance
 
 
 def _source_stamp(source: BarsSource, label: str) -> str:
@@ -221,7 +222,14 @@ def _scan(as_of: date | None = None) -> dict:
         else ()
     )
     cap_codes = {item.ticker for item in cap_items}
-    rows = S.scan_rows(scored, spec, cap_codes, bars=frames.bars, as_of=session)
+    rows = S.scan_rows(
+        scored,
+        spec,
+        cap_codes,
+        bars=frames.bars,
+        as_of=session,
+        features=frames.features,
+    )
     screens = S.screen_registry(
         regime,
         rows,
@@ -229,7 +237,9 @@ def _scan(as_of: date | None = None) -> dict:
         M.holdout(),
         R.capitulation_evidence() if regime.band == "capitulation" else None,
     )
-    context = S.index_context(frames, session, [str(row["ticker"]) for row in rows])
+    context = S.index_context(
+        frames, session, [str(row["ticker"]) for row in rows], features=frames.features
+    )
 
     return {
         "as_of": session.date().isoformat(),
@@ -417,14 +427,51 @@ def plan(as_of: date | None = None, exit_method: str | None = None) -> Plan:
     return result
 
 
+def warm() -> None:
+    """Load the frames and the two persisted payloads for the first reader.
+
+    The startup thread calls this: a cache read is cheap, and a cache miss is
+    then paid by the daemon rather than by the first page. The frames load is
+    the part that makes a deep-dive request slow on a cold process.
+    """
+    source, label = _active
+    # The plan payload is the hottest request; serve a persisted one first.
+    plan_payload()
+    frames = _load(source, label)
+    session = frames.as_of()
+    # The Ideas board and the scanner's "confirmed" filter quote a measured
+    # win-rate lift. Build it before the scanner payload so the cached rows
+    # carry the evidence rather than a null.
+    from .detection import build_report, load_report
+
+    report = load_report()
+    if session is not None and report.get("bars_session") != session.date().isoformat():
+        build_report(frames)
+    scan_payload()
+    # The deep-dive run-up replays twelve universes; warm that panel too so the
+    # first name page does not pay for it.
+    if session is not None:
+        S.panel_history(
+            frames.source, frames.bars, frames.sessions(), session, features=frames.features
+        )
+
+
 def detail(ticker: str) -> dict[str, object]:
     """One name at the current session, with each gate's measured value.
 
     Returns the gates whether or not the name passed, because "why not" is the
-    question a user asks most often.
+    question a user asks most often. The plan is read from its persisted
+    payload rather than recomputed: the page already fetched it, and a detail
+    request should not pay for a universe pass.
     """
-    current = plan()
+    payload = plan_payload()
     code = ticker.upper().strip()
+    evidence = payload.get("evidence")
+    if not isinstance(evidence, dict):
+        evidence = M.default_evidence().as_dict()
+    family = str(evidence.get("family") or M.DEFAULT_FAMILY)
+    exit_method = str(evidence.get("exit_method") or M.DEFAULT_EXIT)
+    spec = M.family_spec(family)
     source, label = _active
     frames = _load(source, label)
     session = frames.as_of()
@@ -435,9 +482,7 @@ def detail(ticker: str) -> dict[str, object]:
     record = None
     regime = None
     if session is not None:
-        record, regime = S.evaluate_one(
-            frames, session, code, M.family_spec(current.evidence.family)
-        )
+        record, regime = S.evaluate_one(frames, session, code, spec)
 
     gates: tuple[Gate, ...] = ()
     close: float | None = None
@@ -452,7 +497,10 @@ def detail(ticker: str) -> dict[str, object]:
         if regime is not None:
             breadth = regime.breadth
 
-    watch = next((w for w in current.watchlist if w.ticker == code), None)
+    watch = next(
+        (w for w in payload.get("watchlist") or [] if isinstance(w, dict) and w.get("ticker") == code),
+        None,
+    )
     in_plan = close is not None and all(g.passed for g in gates)
 
     # The run-up, for the Name page: "why not" and "why now" are the same
@@ -460,13 +508,7 @@ def detail(ticker: str) -> dict[str, object]:
     reason = None
     if session is not None:
         try:
-            found = S.reason_for(
-                frames,
-                session,
-                code,
-                M.family_spec(current.evidence.family),
-                current.evidence.exit_method or M.DEFAULT_EXIT,
-            )
+            found = S.reason_for(frames, session, code, spec, exit_method)
             if found is not None:
                 reason, histories = found
                 # The same gates the plan shows, now with their run lengths.
@@ -474,36 +516,31 @@ def detail(ticker: str) -> dict[str, object]:
         except Exception as exc:  # noqa: BLE001 - a missing history must not 500
             log.warning("plan: no reason for %s: %s", code, exc)
 
+    turnover = (
+        float(record["turnover_idr"])  # type: ignore[arg-type]
+        if record is not None and record.get("turnover_idr") is not None
+        else None
+    )
     return {
         "ticker": code,
         "in_plan": in_plan,
-        "as_of": current.as_of.isoformat(),
+        "as_of": payload.get("as_of"),
         "close": close,
         "rs_rating": rs,
         "breadth": breadth,
         "breakout_level": breakout_level,
-        "turnover_idr": (
-            float(record["turnover_idr"])  # type: ignore[arg-type]
-            if record is not None and record.get("turnover_idr") is not None
-            else None
+        "turnover_idr": turnover,
+        "blocked_by": watch.get("blocked_by") if watch else None,
+        "distance_text": (
+            str(watch.get("distance_text")) if watch else "Not close to firing yet."
         ),
-        "blocked_by": watch.blocked_by if watch else None,
-        "distance_text": watch.distance_text if watch else "Not close to firing yet.",
         "gates": [g.as_dict() for g in gates],
         "geometry": (
-            S._geometry(
-                close,
-                current.evidence.exit_method or M.DEFAULT_EXIT,
-                turnover_idr=(
-                    float(record["turnover_idr"])  # type: ignore[arg-type]
-                    if record is not None and record.get("turnover_idr") is not None
-                    else None
-                ),
-            ).as_dict()
+            S._geometry(close, exit_method, turnover_idr=turnover).as_dict()
             if close
             else None
         ),
-        "evidence": current.evidence.as_dict(),
+        "evidence": evidence,
         "reason": reason.as_dict() if reason else None,
     }
 

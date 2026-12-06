@@ -11,12 +11,8 @@
 import { api } from "./api.js";
 import { esc, idr, pct, pctRaw, setHTML } from "./format.js";
 import { REFRESH_EVENT } from "./refresh.js";
-import {
-  section,
-  provenanceList,
-  evidenceBadge,
-  correctedEvidenceCard,
-} from "./tonight.js";
+import { section } from "./present.js";
+import { provenanceList, evidenceBadge, correctedEvidenceCard } from "./tonight.js";
 
 function stat(label, value, note) {
   return `

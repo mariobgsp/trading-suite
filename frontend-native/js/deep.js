@@ -12,7 +12,7 @@
 import { api } from "./api.js";
 import { esc, idr, pctRaw, setHTML, fmtIdrShort } from "./format.js";
 import { GATE_LABEL } from "./format.js";
-import { createCandleChart, observeVisible } from "./chart.js";
+import { createCandleChart, loadCharts, observeVisible } from "./chart.js";
 import { flowSvg } from "./flow.js";
 
 const PERIODS = [["3mo", "3 bln"], ["6mo", "6 bln"], ["1y", "1 thn"], ["2y", "2 thn"]];
@@ -369,6 +369,8 @@ export async function initDeep(root) {
         return;
       }
       if (chartHost) {
+        await loadCharts();
+        if (seq !== chartSeq) return;
         setHTML(chartHost, "");
         candleHandle = createCandleChart(chartHost, bars, {
           height: 380,
@@ -395,7 +397,7 @@ export async function initDeep(root) {
   if (chartHost) {
     observeVisible(chartHost, () => {
       // A period-tab click already started a load: don't override it.
-      if (chartHost.isConnected && chartSeq === 0) void loadHistory("1y");
+      if (chartHost.isConnected && chartSeq === 0) void loadCharts().then(() => loadHistory("1y"));
     });
   }
 

@@ -13,22 +13,10 @@
 
 import { api } from "./api.js";
 import { esc, fmtPct, idr, pct, pctRaw, GATE_LABEL, setHTML } from "./format.js";
-import { bandCopy, verdictCopy } from "./present.js";
+import { bandCopy, section, verdictCopy } from "./present.js";
 import { REFRESH_EVENT } from "./refresh.js";
 
 /* ── small atoms ─────────────────────────────────────────────────── */
-
-export function section({ id, title, subtitle, right, body }) {
-  return `
-  <section class="block"${id ? ` id="${esc(id)}"` : ""}>
-    <div class="sec-head">
-      <h2 class="sec-title">${esc(title)}</h2>
-      ${right ? `<span class="sec-right">${esc(right)}</span>` : ""}
-    </div>
-    ${subtitle ? `<p class="sec-sub">${esc(subtitle)}</p>` : ""}
-    ${body}
-  </section>`;
-}
 
 export function tierTag(role) {
   const label =
@@ -515,11 +503,11 @@ function renderTonight(root, plan, feedState) {
   if (retry) retry.addEventListener("click", () => void loadFeed(root, plan));
 }
 
-async function loadFeed(root, plan) {
+async function loadFeed(root, plan, prestarted) {
   const slot = root.querySelector("[data-feed]");
   if (slot) setHTML(slot, alertBook(null, null));
   try {
-    const feed = await api.getCached("/api/alerts/feed", { ttl: 60_000 });
+    const feed = await (prestarted ?? api.getCached("/api/alerts/feed", { ttl: 60_000 }));
     const slot2 = root.querySelector("[data-feed]");
     if (slot2) {
       setHTML(slot2, alertBook(feed, null));
@@ -540,6 +528,7 @@ export async function initTonight(root) {
   let plan = null;
   const load = async () => {
     setHTML(root, `<p class="loading">Membaca data riset — beberapa detik.</p>`);
+    const feedPromise = api.getCached("/api/alerts/feed", { ttl: 60_000 });
     try {
       plan = await api.getCached("/api/plan", { ttl: 60_000 });
     } catch (e) {
@@ -547,7 +536,7 @@ export async function initTonight(root) {
       return;
     }
     renderTonight(root, plan, { feed: null, failed: null });
-    void loadFeed(root, plan);
+    void loadFeed(root, plan, feedPromise);
   };
   window.addEventListener(REFRESH_EVENT, () => void load());
   await load();

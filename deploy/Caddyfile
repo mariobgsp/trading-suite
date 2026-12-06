@@ -39,6 +39,7 @@
 	redir /stealth / permanent
 	redir /wiki / permanent
 	redir /scanner /scanner.html permanent
+	redir /ideas /ideas.html permanent
 	redir /deep /deep.html permanent
 	redir /backtest /backtest.html permanent
 	redir /method /method.html permanent

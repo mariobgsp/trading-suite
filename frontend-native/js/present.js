@@ -5,6 +5,20 @@
  */
 "use strict";
 
+import { esc } from "./format.js";
+
+export function section({ id, title, subtitle, right, body }) {
+  return `
+  <section class="block"${id ? ` id="${esc(id)}"` : ""}>
+    <div class="sec-head">
+      <h2 class="sec-title">${esc(title)}</h2>
+      ${right ? `<span class="sec-right">${esc(right)}</span>` : ""}
+    </div>
+    ${subtitle ? `<p class="sec-sub">${esc(subtitle)}</p>` : ""}
+    ${body}
+  </section>`;
+}
+
 export const TERMS = {
   support: "area harga yang beberapa kali memantulkan harga ke atas",
   resistance: "area harga yang beberapa kali menahan kenaikan",
@@ -98,6 +112,11 @@ export function screenCopy(key, fallback) {
     tier1: {
       label: "Lolos semua aturan",
       meaning: "Lolos semua syarat saham dan kondisi pasar sedang mengizinkan.",
+    },
+    confirmed: {
+      label: "Terkonfirmasi",
+      meaning:
+        "Lolos rantai saham dan tiga konfirmasi yang menaikkan win rate terukur: close strength, tidak extended, dan RS 95+.",
     },
     tier1_setup: {
       label: "Hampir lolos",

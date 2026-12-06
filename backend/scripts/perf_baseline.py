@@ -80,7 +80,7 @@ def main() -> None:
     ap.add_argument("--repeats", type=int, default=5)
     args = ap.parse_args()
 
-    from app import backtest, indicators, market, screener
+    from app import backtest, indicators, market
 
     hist = _synthetic_history(args.bars)
     frame_hist = hist  # list-of-dicts is the shared service contract
@@ -91,9 +91,6 @@ def main() -> None:
     )
     results["backtest_momentum"] = _timed(
         lambda: backtest.run_backtest(frame_hist, "momentum"), args.repeats
-    )
-    results["screener_analyze"] = _timed(
-        lambda: screener.analyze_single(frame_hist, "BBCA"), args.repeats
     )
 
     # History-record conversion path (the old iterrows hotspot), timed on a
@@ -125,12 +122,6 @@ def main() -> None:
         ],
         args.repeats,
     )
-
-    # Scan-cache key stability (cheap, proves cache hit path is wired).
-    tickers = [f"T{i:04d}" for i in range(args.tickers)]
-    k1 = screener._scan_cache_key(tickers, "behavior", False)
-    k2 = screener._scan_cache_key(tickers, "behavior", False)
-    results["scan_cache_key"] = {"stable": k1 == k2, "key": k1}
 
     for name, res in results.items():
         print(f"{name:22s} {res}")

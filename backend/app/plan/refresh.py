@@ -62,6 +62,10 @@ def _bar_date(record: Any) -> date | None:
         return None
 
 
+class _Cancelled(Exception):
+    """The operator asked the job to stop, or it ran past `MAX_SECONDS`."""
+
+
 def _last_final_session(records: list[dict[str, Any]], now: datetime | None = None) -> date | None:
     """The most recent bar in `records` that is a completed session."""
     dates = [d for d in (_bar_date(r) for r in records) if d is not None]
@@ -69,11 +73,56 @@ def _last_final_session(records: list[dict[str, Any]], now: datetime | None = No
     return max(final) if final else None
 
 
-def _fetch(code: str, period: str, interval: str, force: bool) -> list[dict[str, Any]]:
-    """One indirection so tests can stub the network without stubbing the job."""
-    from app.market import fetch_history  # imported late: keeps the seam optional
+def _frame_dates(frame: Any) -> list[date]:
+    """The dates of one DataFrame, through the same reader as the records."""
+    if frame is None:
+        return []
+    try:
+        column = frame["date"]
+    except (KeyError, TypeError):
+        return []
+    return [d for d in (_bar_date({"date": v}) for v in column) if d is not None]
 
-    return list(fetch_history(code, period, interval, force))
+
+def _frame_last_final(frame: Any, now: datetime | None = None) -> date | None:
+    """The most recent completed session in one frame, or None."""
+    final = [d for d in _frame_dates(frame) if session_is_final(d, now)]
+    return max(final) if final else None
+
+
+def _partial_in_frame(frame: Any, now: datetime | None = None) -> int:
+    """How many rows in `frame` belong to a session the exchange is still in."""
+    return sum(1 for d in _frame_dates(frame) if not session_is_final(d, now))
+
+
+def _pulled_state(
+    source: Any, pulled: Any, code: str, now: datetime | None
+) -> tuple[bool, date | None]:
+    """(did the pull return bars, last completed session) for one code.
+
+    The frames are the evidence; a source that kept a note for the codes the
+    MIN_BARS filter dropped answers from it, so a short history is reported as
+    "behind" rather than "failed to fetch".
+    """
+    frame = pulled.bars.get(code) if pulled is not None else None
+    if frame is not None and len(frame) > 0:
+        return True, _frame_last_final(frame, now)
+    short = getattr(source, "short_bars", None)
+    if isinstance(short, dict) and code in short:
+        return True, short[code]
+    return False, None
+
+
+def _live_source(
+    period: str, on_progress: Callable[[int, int], None] | None = None
+) -> Any:
+    """The pulled bars the refresh merges over the study's own.
+
+    A separate function so a test can hand the job a synthetic universe and run
+    the whole sequence in milliseconds. The default is the batched yfinance
+    pull: one upstream call per ~100 names, reported per chunk.
+    """
+    return LiveBars(period=period, on_progress=on_progress)
 
 
 def _study_source() -> Any:
@@ -218,55 +267,57 @@ def _run(
     source_factory: Callable[[], Any] | None,
     now: datetime | None,
 ) -> None:
-    """Warm the cache for every name that is behind, then re-analyse."""
+    """Pull the universe once, in batches, then re-analyse on those bars.
+
+    The pull is one pass: the same live source answers the analysis from its
+    memo, so a refresh costs one upstream sweep, not two.
+    """
     global _RUNNING
     started = time.perf_counter()
     try:
-        # The exchange clock: ^JKSE's own bars, because the index is the calendar
-        # the study itself uses to decide which sessions the exchange held.
-        bench_records = _fetch("^JKSE", period, "1d", True)
-        target = _last_final_session(bench_records, now)
-        all_dates = [d for d in (_bar_date(r) for r in bench_records) if d is not None]
-        job.partial_bars_rejected = sum(
-            1 for d in all_dates if not session_is_final(d, now)
-        )
-        if target is None:
-            raise RuntimeError("the benchmark has no completed session to screen")
-
         base = _study_source().load(None)
         job.session_before = base.as_of().date().isoformat() if base.as_of() is not None else None
         codes = sorted(base.bars)
         job.names_total = len(codes)
+        if not codes:
+            raise RuntimeError("the study has no universe to refresh")
+
+        def progress(done: int, total: int) -> None:
+            job.names_checked = done
+            if _CANCEL.is_set() or (time.perf_counter() - started) > MAX_SECONDS:
+                raise _Cancelled()
+
+        live = _live_source(period, progress)
+        try:
+            pulled = live.load(codes)
+        except _Cancelled:
+            job.state = "cancelled"
+            return
+
+        # The exchange clock: ^JKSE's own bars, because the index is the calendar
+        # the study itself uses to decide which sessions the exchange held. They
+        # rode along in the same batch as the universe.
+        bench = pulled.benchmark
+        target = _frame_last_final(bench, now)
+        job.partial_bars_rejected = _partial_in_frame(bench, now)
+        if target is None:
+            raise RuntimeError("the benchmark has no completed session to screen")
 
         for code in codes:
-            if _CANCEL.is_set() or (time.perf_counter() - started) > MAX_SECONDS:
-                job.state = "cancelled"
-                break
-            job.names_checked += 1
-            try:
-                records = _fetch(code, period, "1d", False)
-                last = _last_final_session(records, now)
-                if last is None or last < target:
-                    records = _fetch(code, period, "1d", True)
-                    last = _last_final_session(records, now)
-                if last is not None and last >= target:
-                    job.names_fetched += 1
-                else:
-                    job.names_unchanged += 1
-            except Exception as exc:  # noqa: BLE001 - one bad ticker must not stop the pull
+            had_bars, last = _pulled_state(live, pulled, code, now)
+            if not had_bars:
                 job.names_failed += 1
                 if len(job.failed_sample) < 10:
                     job.failed_sample.append(code)
-                log.warning("refresh: %s failed: %s", code, exc)
-
-        if job.state == "cancelled":
-            return
+            elif last is not None and last >= target:
+                job.names_fetched += 1
+            else:
+                job.names_unchanged += 1
 
         # Swap the seam to the merged source and analyse on it. The study's
         # verified CSVs stay the base; the live tail is appended in memory.
-        factory = source_factory or (
-            lambda: MergedBars(StudyBars(), LiveBars(period=period))
-        )
+        # `live` is the instance that just pulled, so this load is a memo hit.
+        factory = source_factory or (lambda: MergedBars(StudyBars(), live))
         label = f"study+live:{target.isoformat()}"
 
         # `from . import plan` here binds the package's own `plan()` function,

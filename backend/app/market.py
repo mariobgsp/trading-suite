@@ -11,8 +11,10 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import math
+import random
 import threading
 import time
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -73,24 +75,67 @@ class UpstreamDataError(Exception):
 # fast_info (small payload). 0.22s cuts BBCA 8-ticker watchlist from 2.8s
 # to ~0.5s cold, and warm loads are 0s (SWR stale-serve). Keep background
 # refresh deduped so we never hammer even at 0.22s.
-_MIN_REQUEST_INTERVAL = 0.22  # seconds between upstream calls
+_MIN_REQUEST_INTERVAL = 0.35  # seconds between upstream calls
+_MAX_REQUEST_INTERVAL = 8.0
+_BACKOFF_FACTOR = 2.0
+_BACKOFF_DECAY = 0.90
 _lock = threading.Lock()
-_last_request_ts = 0.0
+_request_interval = _MIN_REQUEST_INTERVAL
+_next_request = 0.0
+_consecutive_limits = 0
 _refreshing: set[str] = set()
 _refresh_lock = threading.Lock()
 
 
 def _throttle() -> None:
-    """Rate-limit upstream calls without holding the lock during sleep."""
-    global _last_request_ts
+    """Reserve one shared upstream slot, with jitter and adaptive spacing.
+
+    The gate is global rather than per-call: a batch pull and its per-ticker
+    fallback draw from the same budget, so a degraded fetch cannot turn into a
+    burst. Slots are reserved before sleeping, so parallel workers queue.
+    """
+    global _next_request
     with _lock:
-        now = time.time()
-        wait = _MIN_REQUEST_INTERVAL - (now - _last_request_ts)
-        # Reserve the next slot before sleeping so parallel workers queue
-        # behind each other instead of waking together.
-        _last_request_ts = now + wait if wait > 0 else now
+        now = time.monotonic()
+        slot = max(now, _next_request)
+        _next_request = slot + _request_interval
+    wait = slot - time.monotonic()
     if wait > 0:
-        time.sleep(wait)
+        time.sleep(wait + random.uniform(0.0, 0.08))
+
+
+def _is_rate_limit(exc: BaseException) -> bool:
+    if exc.__class__.__name__ == "YFRateLimitError":
+        return True
+    text = str(exc).lower()
+    return "429" in text or "too many requests" in text or "rate limit" in text
+
+
+def _penalize_rate_limit() -> float:
+    """Widen every worker's spacing after a 429 and hold them off for a slot."""
+    global _request_interval, _next_request, _consecutive_limits
+    with _lock:
+        _consecutive_limits += 1
+        _request_interval = min(
+            _MAX_REQUEST_INTERVAL,
+            max(_request_interval * _BACKOFF_FACTOR, 1.0),
+        )
+        _next_request = max(_next_request, time.monotonic() + _request_interval)
+        interval = _request_interval
+    # Jitter avoids a line of workers waking on the same 429 boundary.
+    time.sleep(interval + random.uniform(0.0, min(2.0, interval * 0.3)))
+    return interval
+
+
+def _upstream_ok() -> None:
+    """A successful call slowly returns the shared budget to its baseline."""
+    global _request_interval, _consecutive_limits
+    with _lock:
+        _consecutive_limits = 0
+        if _request_interval > _MIN_REQUEST_INTERVAL:
+            _request_interval = max(
+                _MIN_REQUEST_INTERVAL, _request_interval * _BACKOFF_DECAY
+            )
 
 
 def _spawn_refresh(key: str, fn) -> None:
@@ -363,6 +408,21 @@ def _fetch_histories_fallback(
                 out[futs[fut]] = recs
 
 
+def _fill_from_cache(
+    chunk: list[str],
+    period: str,
+    interval: str,
+    out: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Keep the last good records for a chunk when the upstream says no."""
+    for sym in chunk:
+        if sym in out:
+            continue
+        cached = db.get(f"hist:{sym}:{period}:{interval}")
+        if cached:
+            out[sym] = cached
+
+
 def _fetch_history_chunk(
     chunk: list[str],
     period: str,
@@ -370,11 +430,21 @@ def _fetch_history_chunk(
     out: dict[str, list[dict[str, Any]]],
     max_workers: int,
 ) -> None:
-    """One throttled `yf.download` for ~100 symbols, split + cached per ticker."""
-    try:
+    """One throttled `yf.download` for ~100 symbols, with a shared backoff.
+
+    A batch 429 must not fan out into 100 per-ticker calls: that is the exact
+    burst that turns a throttle into a block. Rate-limited attempts widen the
+    global gate and retry the same batch; only a non-rate failure or a partial
+    response falls back to per-ticker fill.
+    """
+    raw = None
+    error: BaseException | None = None
+    rate_limited = False
+    attempts = 3
+    for attempt in range(attempts):
         _throttle()
         try:
-            raw = yf.download(
+            candidate = yf.download(
                 " ".join(chunk),
                 period=period,
                 interval=interval,
@@ -383,31 +453,63 @@ def _fetch_history_chunk(
                 threads=False,
             )
         except _UPSTREAM_ERROR_TYPES as exc:
-            raise UpstreamDataError(str(exc)) from exc
-        for sym, frame in _split_batch_frame(raw, chunk).items():
-            cache_key = f"hist:{sym}:{period}:{interval}"
-            try:
-                records = _records_from_frame(frame)
-            except Exception as exc:  # noqa: BLE001 - malformed frame stays local
-                logger.debug("batch records failed for %s: %s", sym, exc)
-                records = []
-            if records:
-                db.set(cache_key, records)
-                out[sym] = records
+            error = exc
+            if _is_rate_limit(exc):
+                rate_limited = True
+                interval_s = _penalize_rate_limit()
+                logger.warning(
+                    "batch rate limited (%d symbols, attempt %d/%d); backoff %.1fs",
+                    len(chunk),
+                    attempt + 1,
+                    attempts,
+                    interval_s,
+                )
                 continue
-            try:
-                db.set(f"neg:{cache_key}", True)
-            except Exception as exc:  # noqa: BLE001 - negative-cache write must never break
-                logger.debug("neg-cache write failed for %s: %s", sym, exc)
-            if sym not in out:
-                cached = db.get(cache_key)
-                if cached is not None:
-                    out[sym] = cached
+            logger.warning(
+                "batch history fetch failed for %d symbols (attempt %d/%d): %s",
+                len(chunk),
+                attempt + 1,
+                attempts,
+                exc,
+            )
+            break
+        _upstream_ok()
+        raw = candidate
+        if raw is not None and not raw.empty:
+            break
+        # An empty frame for a large valid batch is usually an upstream
+        # condition, not 100 delisted names. Retry once before falling back.
+        if attempt < attempts - 1:
+            _penalize_rate_limit()
+    if raw is None or raw.empty:
+        _fill_from_cache(chunk, period, interval, out)
+        if rate_limited:
+            # Do not turn one blocked batch into a per-ticker burst.
+            return
         if len(chunk) > 1:
-            # Partial batch (delisted names come back empty): per-ticker fill.
             _fetch_histories_fallback(chunk, period, interval, out, max_workers)
-    except UpstreamDataError as exc:
-        logger.warning("batch history fetch failed for %d symbols: %s", len(chunk), exc)
+        return
+    for sym, frame in _split_batch_frame(raw, chunk).items():
+        cache_key = f"hist:{sym}:{period}:{interval}"
+        try:
+            records = _records_from_frame(frame)
+        except Exception as exc:  # noqa: BLE001 - malformed frame stays local
+            logger.debug("batch records failed for %s: %s", sym, exc)
+            records = []
+        if records:
+            db.set(cache_key, records)
+            out[sym] = records
+            continue
+        try:
+            db.set(f"neg:{cache_key}", True)
+        except Exception as exc:  # noqa: BLE001 - negative-cache write must never break
+            logger.debug("neg-cache write failed for %s: %s", sym, exc)
+        if sym not in out:
+            cached = db.get(cache_key)
+            if cached is not None:
+                out[sym] = cached
+    if len(chunk) > 1:
+        # Partial batch (delisted names come back empty): per-ticker fill.
         _fetch_histories_fallback(chunk, period, interval, out, max_workers)
 
 
@@ -424,6 +526,51 @@ def _refresh_histories_batch(
             _fetch_history_chunk(symbols[i : i + 100], period, interval, discard, max_workers)
         except Exception as exc:  # noqa: BLE001 - background refresh never raises
             logger.debug("batch refresh failed: %s", exc)
+
+
+def _last_record_date(rows: list[dict[str, Any]] | None) -> date | None:
+    if not rows:
+        return None
+    raw = str(rows[-1].get("date", ""))[:10]
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def latest_cached(
+    tickers: list[str],
+    period: str = "5y",
+    interval: str = "1d",
+) -> dict[str, list[dict[str, Any]]]:
+    """Newest of the weekly store and the app's own history cache, per ticker.
+
+    The live cache is written by the previous refresh; the store is the weekly
+    snapshot. Taking the newer of the two is what lets a repeat refresh skip
+    names already ahead of the store instead of pulling the whole universe
+    again. No network; one store read plus one small read per ticker.
+    """
+    if interval != "1d":
+        return {}
+    normalized = sorted({normalize_ticker(t) for t in tickers if t})
+    if not normalized:
+        return {}
+    try:
+        store = market_store.read_histories(normalized, period)
+    except Exception as exc:  # noqa: BLE001 - a broken store must not break a refresh
+        logger.debug("latest_cached: store read failed: %s", exc)
+        store = {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for sym in normalized:
+        cached = db.get(f"hist:{sym}:{period}:{interval}")
+        stored = store.get(sym)
+        cached_last = _last_record_date(cached)
+        stored_last = _last_record_date(stored)
+        if cached_last is not None and (stored_last is None or cached_last >= stored_last):
+            out[sym] = list(cached or [])
+        elif stored is not None:
+            out[sym] = list(stored)
+    return out
 
 
 def fetch_histories(
@@ -500,7 +647,10 @@ def fetch_histories(
 def _fetch_history_upstream(
     normalized: str, period: str, interval: str, cache_key: str
 ) -> list[dict[str, Any]]:
-    try:
+    """One ticker with backoff; a 429 must not become a retry storm."""
+    attempts = 3
+    rate_limited = False
+    for attempt in range(attempts):
         _throttle()
         try:
             raw = yf.download(
@@ -512,26 +662,37 @@ def _fetch_history_upstream(
                 threads=False,
             )
         except _UPSTREAM_ERROR_TYPES as exc:
-            raise UpstreamDataError(str(exc)) from exc
-        if raw is None or raw.empty:
-            try:
-                db.set(f"neg:{cache_key}", True)
-            except Exception as exc:  # noqa: BLE001 - negative-cache write must never break
-                logger.debug("neg-cache write failed for %s: %s", normalized, exc)
-            return db.get(cache_key) or []
-        df = raw
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        records = _records_from_frame(df)
-        db.set(cache_key, records)
-        return records
-    except UpstreamDataError as exc:
-        logger.warning("history fetch failed for %s: %s", normalized, exc)
+            if _is_rate_limit(exc):
+                rate_limited = True
+                interval_s = _penalize_rate_limit()
+                logger.warning(
+                    "history rate limited for %s (attempt %d/%d); backoff %.1fs",
+                    normalized,
+                    attempt + 1,
+                    attempts,
+                    interval_s,
+                )
+                continue
+            logger.warning("history fetch failed for %s: %s", normalized, exc)
+            break
+        _upstream_ok()
+        if raw is not None and not raw.empty:
+            df = raw
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            records = _records_from_frame(df)
+            db.set(cache_key, records)
+            return records
+        if attempt < attempts - 1:
+            _penalize_rate_limit()
+    # A rate-limited miss keeps the cached tail; it does not poison the
+    # negative cache, because the symbol is fine and the block is temporary.
+    if not rate_limited:
         try:
             db.set(f"neg:{cache_key}", True)
-        except Exception as neg_exc:  # noqa: BLE001 - negative-cache write must never break
-            logger.debug("neg-cache write failed for %s: %s", normalized, neg_exc)
-        return db.get(cache_key) or []
+        except Exception as exc:  # noqa: BLE001 - negative-cache write must never break
+            logger.debug("neg-cache write failed for %s: %s", normalized, exc)
+    return db.get(cache_key) or []
 
 
 def fetch_forex(force: bool = False) -> float | None:

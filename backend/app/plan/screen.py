@@ -939,6 +939,9 @@ def _geometry(
     turnover_idr: float | None = None,
     risk_budget_idr: float | None = None,
     spread_ticks: int = 2,
+    target_pct: float | None = None,
+    stop_pct: float | None = None,
+    hold: int | None = None,
 ) -> Geometry:
     """Entry, target, stop, and a size the market can absorb.
 
@@ -957,7 +960,10 @@ def _geometry(
     2% participation reject (docs/21 §8). This applies it, then takes the smaller
     of that and what the risk budget affords, and rounds to whole lots.
     """
-    target_pct, stop_pct, hold = M.exit_for(exit_method)
+    default_target, default_stop, default_hold = M.exit_for(exit_method)
+    target_pct = default_target if target_pct is None else target_pct
+    stop_pct = default_stop if stop_pct is None else stop_pct
+    hold = default_hold if hold is None else hold
     cost_pct = M.ROUND_TRIP_COST * 100.0
     budget = float(risk_budget_idr if risk_budget_idr is not None else M.RISK_BUDGET_IDR)
     entry = close

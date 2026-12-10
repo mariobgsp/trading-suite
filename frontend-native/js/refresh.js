@@ -90,7 +90,9 @@ export function initRefresh() {
           paint();
           if (job.state === "running") continue;
           if (job.state === "done") {
-            api.invalidate("/api/plan");
+            // A refresh changes the bars under every section, not just the
+            // plan; drop the whole memory cache so each reader re-fetches.
+            api.invalidate();
             signalRefreshDone();
           }
           return;
@@ -110,7 +112,7 @@ export function initRefresh() {
         paint();
         if (job.state === "running") void poll(job.id);
         else if (job.state === "done") {
-          api.invalidate("/api/plan");
+          api.invalidate();
           signalRefreshDone();
         }
       } catch (e) {

@@ -1,27 +1,10 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Trading Suite — Halaman tidak ditemukan</title>
     <link rel="stylesheet" href="css/styles.css" />
-    <style>
-      html { background: #ffffff; }
-      html.dark { background: #121110; }
-    </style>
-    <script>
-      (function () {
-        try {
-          var pref = localStorage.getItem("ts-theme");
-          if (pref !== "light" && pref !== "dark") pref = "system";
-          var dark =
-            pref === "dark" ||
-            (pref !== "light" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          if (dark) document.documentElement.classList.add("dark");
-        } catch (e) { /* private mode: fall through to light */ }
-      })();
-    </script>
   </head>
   <body>
     <a href="#main" class="sr-only skip">Lewati ke konten</a>
@@ -34,7 +17,6 @@
           <span class="brand-idx">IDX</span>
         </div>
         <div class="top-actions">
-          <button type="button" class="themebtn" data-theme-toggle>Auto</button>
         </div>
       </div>
       <nav class="tabs" aria-label="Tugas utama">
@@ -48,7 +30,7 @@
       <div class="wrap">
         <p class="mono" style="font-size:11px;text-transform:uppercase;letter-spacing:0.16em;color:var(--text-ghost)">404</p>
         <h1 class="font-display" style="margin-top:12px;font-size:32px">Halaman tidak ditemukan</h1>
-        <p class="fine dim" style="margin-top:8px;max-width:60ch;font-size:13px">Alamat ini bukan salah satu dari empat tugas aplikasi. Mulai lagi dari Hari ini.</p>
+        <p class="fine dim" style="margin-top:8px;max-width:60ch;font-size:13px">Alamat ini tidak ada. Mulai lagi dari halaman Hari ini.</p>
         <p><a href="index.html" class="btn" style="display:inline-block;margin-top:16px;text-decoration:none">Kembali ke Hari ini</a></p>
       </div>
     </main>
@@ -73,21 +55,21 @@
         "/sentiment": "/", "/announcements": "/", "/foreignflow": "/",
         "/brokerintel": "/", "/stockbit": "/", "/validator": "/", "/suspended": "/",
         "/konglo": "/", "/msci": "/", "/stealth": "/", "/wiki": "/",
-        "/plan": "/", "/market": "/scanner.html", "/screener": "/scanner.html",
+        "/plan": "/", "/market": "/index.html#cari-saham", "/screener": "/index.html#cari-saham",
       };
-      if (base === "/deep" && rest) target = "/deep.html?ticker=" + encodeURIComponent(rest.toUpperCase());
-      else if (base === "/name" && rest) target = "/deep.html?ticker=" + encodeURIComponent(rest.toUpperCase());
+      if (base === "/deep" && rest) target = "/index.html#ticker=" + encodeURIComponent(rest.toUpperCase());
+      else if (base === "/name" && rest) target = "/index.html#ticker=" + encodeURIComponent(rest.toUpperCase());
       else if (retired[path] !== undefined || retired[base] !== undefined) target = retired[path] !== undefined ? retired[path] : retired[base];
-      else if (base === "/scanner") target = "/scanner.html";
-      else if (base === "/ideas") target = "/ideas.html";
-      else if (base === "/backtest") target = "/backtest.html";
-      else if (base === "/method") target = "/method.html";
-      else if (base === "/paper") target = "/paper.html";
-      else if (base === "/flow") target = "/flow.html";
+      else if (base === "/scanner") target = "/index.html#cari-saham";
+      else if (base === "/ideas") target = "/index.html#ideas";
+      else if (base === "/backtest") target = "/index.html#uji-strategi";
+      else if (base === "/method") target = "/index.html#cara-kerja";
+      else if (base === "/paper") target = "/index.html#akun-latihan";
+      else if (base === "/flow") target = "/index.html#riset-teknikal";
 
       if (target) {
-        var page = target === "/" ? "index.html" : target.slice(1);
-        window.location.replace(page + window.location.search + window.location.hash);
+        var page = target === "/" ? "index.html" : target.replace(/^\//, "");
+        window.location.replace(page + window.location.search + (page.indexOf("#") >= 0 ? "" : window.location.hash));
       }
     </script>
   </body>

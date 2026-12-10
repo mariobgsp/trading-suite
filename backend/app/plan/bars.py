@@ -6,8 +6,8 @@ indirection:
   * `StudyBars`  - the study's own `data/raw/*.csv` and its manifest. This is
                    what the proof was measured on, so it is what the
                    conformance test and any audit use.
-  * `LiveBars`   - yfinance through the existing `app.market.fetch_history`
-                   cache, so a screen run tonight uses tonight's bars.
+  * `LiveBars`   - yfinance through the existing `app.market.fetch_histories`
+                   batch, so a screen run tonight uses tonight's bars.
 
 Both return the same thing: a `Frames` object holding one OHLCV frame per code
 plus the benchmark, sorted ascending by date, with no NaN closes.
@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Callable, Protocol, cast
 
 import pandas as pd
 
@@ -278,6 +278,22 @@ def _clean(df: pd.DataFrame | None) -> pd.DataFrame | None:
     return out if len(out) else None
 
 
+def _last_final_date(frame: pd.DataFrame | None, now: datetime | None = None) -> date | None:
+    """The newest completed session in a frame, as a date."""
+    if frame is None or frame.empty:
+        return None
+    try:
+        stamps = pd.to_datetime(frame["date"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    final = [
+        cast(pd.Timestamp, s).date()
+        for s in stamps
+        if session_is_final(cast(pd.Timestamp, s).date(), now)
+    ]
+    return max(final) if final else None
+
+
 class BarsSource(Protocol):
     """The seam: given a universe, return its daily bars."""
 
@@ -429,17 +445,47 @@ class StoreBars:
 
 
 class LiveBars:
-    """yfinance through the app's cached `fetch_history`.
+    """yfinance through the app's batched `fetch_histories`.
 
-    Fan-out is the same `ThreadPoolExecutor` shape the screener already uses,
-    so a universe scan costs the cache and not the upstream.
+    One upstream call per ~100 symbols, not one per ticker: `fetch_histories`
+    sends a whole chunk to `yf.download`, so a 887-name pull costs ~9 requests
+    instead of 887 throttled single-symbol downloads. That fan-out is the
+    refresh button's entire cost.
+
+    The pull is memoized on the requested code set, so the job that pulls the
+    universe and then analyses it does not fetch the same names twice.
     """
 
     cacheable = False
 
-    def __init__(self, period: str = "5y", workers: int = 8) -> None:
+    def __init__(
+        self,
+        period: str = "5y",
+        workers: int = 8,
+        force: bool = True,
+        on_progress: Callable[[int, int], None] | None = None,
+        chunk_size: int = 200,
+        chunk_workers: int = 3,
+    ) -> None:
         self.period = period
         self.workers = workers
+        # True is the refresh's meaning: ask the upstream, do not trust a cache
+        # or the weekly store snapshot that the pull is meant to move past.
+        self.force = force
+        self.on_progress = on_progress
+        self.chunk_size = max(1, chunk_size)
+        # Chunks overlap: a chunk is one `yf.download` over ~100 names, and the
+        # gate already spaces request *starts*, so three in flight hides the
+        # upstream latency without tripling the request rate.
+        self.chunk_workers = max(1, min(chunk_workers, 8))
+        # Codes the pull returned but the MIN_BARS filter dropped, with their
+        # last date at pull time: a caller counting failures must not blame a
+        # ticker for having a short history, which is not a failed fetch. The
+        # frames themselves are the evidence for every other code, so the raw
+        # records are not kept - 887 x 1250 of them is a few hundred MB.
+        self.short_bars: dict[str, date] = {}
+        self._memo: Frames | None = None
+        self._memo_key: tuple[tuple[str, ...], str] | None = None
 
     def stamp(self) -> str:
         # A live screen is only stable within one session date; the cache key
@@ -448,34 +494,112 @@ class LiveBars:
         return f"live:{date.today().isoformat()}"
 
     def load(self, codes: list[str] | None = None) -> Frames:
-        from concurrent.futures import ThreadPoolExecutor
-
-        if codes is None:
+        # Live has no universe of its own; a caller that names none gets none.
+        key = tuple(sorted({c for c in (codes or []) if c}))
+        # The stamp changes at midnight, so a memo cannot outlive the session it
+        # was pulled in even when the instance stays the active seam.
+        stamp = self.stamp()
+        memo_key = (key, stamp)
+        if self._memo is not None and self._memo_key == memo_key:
+            return self._memo
+        if not key:
             # Live has no universe of its own; the caller must name one.
-            codes = []
+            return Frames(source="live:yfinance")
 
-        from app.market import fetch_history  # imported late: keeps the seam optional
+        from app.market import fetch_histories, latest_cached, normalize_ticker  # late: seam optional
 
-        def one(code: str) -> tuple[str, pd.DataFrame | None]:
+        # The benchmark rides along in the same batch. It is not part of the
+        # memo key: a caller asking for the universe gets the calendar with it.
+        target = list(key)
+        if BENCHMARK not in target:
+            target.append(BENCHMARK)
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        def pull(chunk: list[str]) -> dict[str, list[dict[str, Any]]]:
             try:
-                return code, _clean(
-                    pd.DataFrame(fetch_history(code, self.period, "1d", force=True))
+                return fetch_histories(
+                    chunk, self.period, "1d", force=self.force, max_workers=self.workers
                 )
-            except Exception:  # noqa: BLE001 - one bad ticker must not sink the scan
-                return code, None
+            except Exception as exc:  # noqa: BLE001 - one chunk must not sink the pull
+                log.warning("live batch fetch failed for %d codes: %s", len(chunk), exc)
+                return {}
+
+        cached: dict[str, list[dict[str, Any]]] = {}
+        pending: list[str] = list(target)
+        records: dict[str, list[dict[str, Any]]] = {}
+        done = 0
+        if self.force:
+            # A repeated refresh must not re-pull names already ahead of the
+            # weekly store. The live cache written by the previous refresh is
+            # the newest source; only names behind the last completed session
+            # go upstream. The benchmark is included when it is behind.
+            cached = latest_cached(target, self.period, "1d")
+            wanted_session = expected_last_session()
+            pending = []
+            for code in target:
+                rows = cached.get(normalize_ticker(code)) or []
+                last: date | None = None
+                if rows:
+                    try:
+                        last = date.fromisoformat(str(rows[-1].get("date", ""))[:10])
+                    except ValueError:
+                        last = None
+                if last is None or last < wanted_session:
+                    pending.append(code)
+                else:
+                    records[code] = list(rows)
+            done = len(target) - len(pending)
+            if self.on_progress is not None and done:
+                self.on_progress(min(done, len(key)), len(key))
+        chunks = [
+            pending[start : start + self.chunk_size]
+            for start in range(0, len(pending), self.chunk_size)
+        ]
+        if chunks:
+            with ThreadPoolExecutor(max_workers=min(self.chunk_workers, len(chunks))) as pool:
+                futures = {pool.submit(pull, chunk): chunk for chunk in chunks}
+                for future in as_completed(futures):
+                    chunk = futures[future]
+                    pulled = future.result()
+                    for code in chunk:
+                        sym = normalize_ticker(code)
+                        rows = pulled.get(sym)
+                        if rows:
+                            records[code] = list(rows)
+                        elif cached.get(sym):
+                            # A failed refresh keeps the last good tail rather
+                            # than dropping the name from the merged screen.
+                            records[code] = list(cached[sym])
+                    done += len(chunk)
+                    if self.on_progress is not None:
+                        # Reported against the requested universe: the benchmark
+                        # is the pull's passenger, not one of the caller's names.
+                        self.on_progress(min(done, len(key)), len(key))
 
         out: dict[str, pd.DataFrame] = {}
-        with ThreadPoolExecutor(max_workers=self.workers) as pool:
-            for code, frame in pool.map(one, codes):
-                if frame is not None and len(frame) >= MIN_BARS:
-                    out[code] = frame
+        bench: pd.DataFrame | None = None
+        short: dict[str, date] = {}
+        for code, rows in records.items():
+            frame = _clean(pd.DataFrame(rows))
+            if code == BENCHMARK:
+                bench = frame
+                continue
+            if frame is None:
+                continue
+            if len(frame) < MIN_BARS:
+                last = _last_final_date(frame)
+                if last is not None:
+                    short[code] = last
+                continue
+            out[code] = frame
 
-        bench = None
-        try:
-            bench = _clean(pd.DataFrame(fetch_history(BENCHMARK, self.period, "1d", force=True)))
-        except Exception as exc:  # noqa: BLE001 - the screen still runs on the bars
-            log.warning("live benchmark fetch failed: %s", exc)
-        return Frames(bars=out, benchmark=bench, source="live:yfinance")
+        self.short_bars = short
+        if bench is None:
+            log.warning("live benchmark fetch returned no usable bars")
+        frames = Frames(bars=out, benchmark=bench, source="live:yfinance")
+        self._memo, self._memo_key = frames, memo_key
+        return frames
 
 
 class MergedBars:

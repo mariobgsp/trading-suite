@@ -14,6 +14,7 @@ import { esc, idr, pctRaw, setHTML, fmtIdrShort } from "./format.js";
 import { GATE_LABEL } from "./format.js";
 import { createCandleChart, loadCharts, observeVisible } from "./chart.js";
 import { flowSvg } from "./flow.js";
+import { washoutDetail } from "./washout.js";
 
 const PERIODS = [["3mo", "3 bln"], ["6mo", "6 bln"], ["1y", "1 thn"], ["2y", "2 thn"]];
 
@@ -248,14 +249,17 @@ function patternTable(patterns) {
 
 let candleHandle = null;
 
-export async function initDeep(root) {
-  const params = new URLSearchParams(window.location.search);
-  const code = (params.get("ticker") ?? "").toUpperCase();
-
+export function disposeDeepChart() {
   if (candleHandle) {
     candleHandle.dispose();
     candleHandle = null;
   }
+}
+
+export async function initDeep(root) {
+  const params = new URLSearchParams(window.location.search);
+  const code = (params.get("ticker") ?? "").toUpperCase();
+  disposeDeepChart();
 
   if (!code) {
     let plan = null;
@@ -281,8 +285,14 @@ export async function initDeep(root) {
       <span>Periksa saham · data riset, bukan saran</span></nav>
     <div id="deep-body"><p class="loading">Membaca ${esc(code)}…</p></div>`);
   wireSearch(root, []);
+  await renderDeepTicker(root.querySelector("#deep-body"), code);
+}
 
-  const body = root.querySelector("#deep-body");
+/** Render one ticker into any container: the deep page and the single-page
+ * popup share this, so the popup can never show a different number. */
+export async function renderDeepTicker(body, code) {
+  disposeDeepChart();
+  if (!body) return;
   const results = await Promise.allSettled([
     api.getCached("/api/plan", { ttl: 300_000 }),
     api.getCached(`/api/plan/${code}`, { ttl: 300_000 }),
@@ -306,7 +316,7 @@ export async function initDeep(root) {
     setHTML(body, `<div class="card" style="padding:40px">
       <h1 class="font-display" style="font-size:30px;margin:0">${esc(code)} tidak dikenali</h1>
       <p class="fine dim" style="margin-top:8px;max-width:60ch;font-size:13px">Tidak ada profil, riwayat, atau chain metode untuk kode ini. Cari kode saham lain di kotak di atas — halaman tidak mengarang data untuk kode yang tak dikenal.</p></div>`);
-    wireSearch(root, plan?.ranked ?? []);
+    wireSearch(body.closest("#app") ?? body, plan?.ranked ?? []);
     return;
   }
 
@@ -323,6 +333,7 @@ export async function initDeep(root) {
       ${fundamentalVerdict(caseReport)}
       ${technicalVerdict(detail, plan?.required_gates, caseReport?.technical?.criteria ?? [])}
     </section>
+    ${washoutDetail(plan, code)}
     <p class="card soft mono" style="margin-top:12px;padding:8px 16px;font-size:11px;line-height:1.7;color:var(--text-faint)">Halaman ini menjawab tiga hal secara terpisah: bagaimana bisnis sahamnya (panel kiri), apakah waktunya tepat menurut aturan (panel kanan), dan di mana target serta batas ruginya bila sudah masuk rencana (pada grafik). Dua penilaian itu tidak digabung jadi satu skor — gabungan itu merdu tapi bohong.</p>
     <section style="margin-top:32px">
       <div style="margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:12px">
@@ -348,7 +359,7 @@ export async function initDeep(root) {
   if (rail && window.matchMedia("(min-width: 1024px)").matches) {
     rail.style.gridTemplateColumns = "1.2fr 1fr";
   }
-  wireSearch(root, plan?.ranked ?? []);
+  wireSearch(body.closest("#app") ?? body, plan?.ranked ?? []);
 
   /* chart (period-switchable) */
   const chartHost = body.querySelector("#deep-chart");

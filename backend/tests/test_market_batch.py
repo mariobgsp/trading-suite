@@ -48,7 +48,8 @@ def stubbed(monkeypatch):
     monkeypatch.setattr(market, "db", stub)
     monkeypatch.setattr(market.market_store, "read_histories", lambda *_a, **_k: {})
     monkeypatch.setattr(market, "_MIN_REQUEST_INTERVAL", 0.0)
-    monkeypatch.setattr(market, "_last_request_ts", 0.0)
+    monkeypatch.setattr(market, "_request_interval", 0.0)
+    monkeypatch.setattr(market, "_next_request", 0.0)
     return stub
 
 
@@ -83,6 +84,19 @@ def test_split_flat_multi_symbol_is_not_misattributed():
     assert market._split_batch_frame(raw, ["BBCA.JK", "BBRI.JK"]) == {}
 
 
+def test_latest_cached_prefers_the_newer_of_store_and_cache(stubbed, monkeypatch):
+    store_rows = [{"date": "2026-12-08", "close": 100.0}]
+    cached_rows = [{"date": "2026-12-10", "close": 101.0}]
+    monkeypatch.setattr(
+        market.market_store,
+        "read_histories",
+        lambda *_a, **_k: {"AAA.JK": store_rows},
+    )
+    stubbed.store["hist:AAA.JK:5y:1d"] = cached_rows
+    out = market.latest_cached(["AAA"], "5y")
+    assert out["AAA.JK"] == cached_rows
+
+
 def test_fetch_histories_uses_one_upstream_call(stubbed, monkeypatch):
     calls: list[str] = []
 
@@ -112,6 +126,25 @@ def test_fetch_histories_falls_back_per_ticker_when_batch_fails(stubbed, monkeyp
     assert set(out) == {"BBCA.JK", "BBRI.JK"}
 
 
+def test_batch_429_is_retried_without_per_ticker_fanout(stubbed, monkeypatch):
+    calls: list[str] = []
+
+    class YFRateLimitError(ConnectionError):
+        pass
+
+    def fake_download(symbols, **_kw):
+        calls.append(symbols)
+        raise YFRateLimitError("HTTP 429")
+
+    monkeypatch.setattr(market.yf, "download", fake_download)
+    monkeypatch.setattr(market, "_penalize_rate_limit", lambda: 0.0)
+    out = market.fetch_histories(["BBCA", "BBRI"], period="1y", interval="1d", force=True)
+    # Three batch attempts, no 100-name fan-out of per-ticker requests.
+    assert len(calls) == 3, calls
+    assert all(" " in call for call in calls)
+    assert out == {}
+
+
 def _spaced_calls(n: int, interval: float) -> list[float]:
     stamps: list[float] = []
     lock = threading.Lock()
@@ -131,7 +164,8 @@ def _spaced_calls(n: int, interval: float) -> list[float]:
 
 def test_throttle_reserves_slots_so_workers_do_not_burst(monkeypatch):
     monkeypatch.setattr(market, "_MIN_REQUEST_INTERVAL", 0.05)
-    monkeypatch.setattr(market, "_last_request_ts", 0.0)
+    monkeypatch.setattr(market, "_request_interval", 0.05)
+    monkeypatch.setattr(market, "_next_request", 0.0)
     stamps = _spaced_calls(3, 0.05)
     gaps = [b - a for a, b in itertools.pairwise(stamps)]
     assert all(g >= 0.02 for g in gaps), gaps

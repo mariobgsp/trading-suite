@@ -15,6 +15,7 @@ import { api } from "./api.js";
 import { esc, fmtPct, idr, pct, pctRaw, GATE_LABEL, setHTML } from "./format.js";
 import { bandCopy, section, verdictCopy } from "./present.js";
 import { REFRESH_EVENT } from "./refresh.js";
+import { washoutPanel } from "./washout.js";
 
 /* ── small atoms ─────────────────────────────────────────────────── */
 
@@ -210,8 +211,8 @@ function verdictHero(plan) {
             ${plan.regime.index_close != null ? ` · IHSG ${idr(plan.regime.index_close)}` : ""}<br>
             Dicek lagi ${esc(v.recheck_on)} · ${v.recheck_basis === "exchange_calendar" ? "dari kalender bursa" : "hari kerja berikutnya, hari libur belum diverifikasi"}
           </p>
+          ${v.state === "DATA_UNSAFE" ? integrityList(v.integrity) : ""}
         </details>
-        ${v.state === "DATA_UNSAFE" ? integrityList(v.integrity) : ""}
       </div>
       ${
         v.state !== "ENTER" && v.stand_down_case
@@ -322,7 +323,7 @@ function capitulationWatch(plan) {
           .map(
             (t) => `<li>
               <div class="watchrow">
-                <span class="font-display" style="font-size:18px;line-height:1;color:var(--text)">${esc(t.ticker)}</span>
+                <a class="font-display" href="deep.html?ticker=${esc(t.ticker)}" style="font-size:18px;line-height:1;color:var(--text);text-decoration:none">${esc(t.ticker)}</a>
                 <span class="px tabular">${t.close != null ? t.close.toFixed(0) : "—"}</span>
                 <span class="mono" style="font-size:11px;color:var(--text-ghost)">rsi2 ${t.rsi2 != null ? t.rsi2.toFixed(1) : "—"}</span>
                 <span class="mono" style="font-size:11px;color:var(--text-ghost)">5 sesi ${pctRaw(t.ret5, 2)}</span>
@@ -448,8 +449,9 @@ function renderTonight(root, plan, feedState) {
   const holdout = plan.holdout;
   setHTML(root, `
     ${verdictHero(plan)}
+    ${washoutPanel(plan)}
     ${
-      holdout && !holdout.winners_surviving
+      holdout && !holdout.winners_surviving && plan.candidates.length > 0
         ? `<div class="card pad accent-left" style="margin-top:24px;border-left-color:var(--gold)">
              <p class="fine dim" style="font-size:13px"><span style="font-weight:600;color:var(--text)">Sebelum menindaklanjuti kandidat:</span>
              dari ${idr(holdout.search_cells)} kombinasi aturan yang dicoba riset, hanya ${holdout.search_cells_clearing} yang lolos batas 80% menang dan +5% per transaksi sekaligus — dan ${holdout.winners_surviving} dari ${holdout.winners_tested} yang di bawa ke depan tetap bertahan di data uji. Hasil terbaik yang pernah dicapai:
@@ -458,10 +460,13 @@ function renderTonight(root, plan, feedState) {
            </div>`
         : ""
     }
-    <div style="margin-top:24px" data-feed>${alertBook(feedState.feed, feedState.failed)}</div>
+    ${plan.verdict.state === "DATA_UNSAFE" || (plan.washout?.signals ?? []).length > 0
+      ? ""
+      : `<div style="margin-top:24px" data-feed>${alertBook(feedState.feed, feedState.failed)}</div>`}
     ${
       watchlist.length > 0
         ? section({
+            id: "daftar-pantau",
             title: "Hampir lolos: daftar pantau",
             subtitle:
               "Belum bisa dibeli. Saham di sini lolos sebagian besar syarat tetapi masih tertahan pada sesi ini. Daftar ini bukan order; klik satu nama untuk melihat syarat yang belum terbuka.",
@@ -472,8 +477,8 @@ function renderTonight(root, plan, feedState) {
     }
     ${capitulationWatch(plan)}
     ${section({
-      title: "Seberapa andal metodenya",
-      subtitle: "Angka out-of-sample dengan biaya di dalam setiap transaksi. Batasnya sama pentingnya dengan hasilnya.",
+      title: "Bukti metode utama",
+      subtitle: "Angka ini milik metode utama, bukan sinyal washout. Out-of-sample, dengan biaya di dalam setiap transaksi.",
       body: `${evidenceBadge(evidence, plan.costs.round_trip)}
         <p class="fine" style="max-width:86ch;margin-top:12px">Rincian per fold:
           <span class="mono" style="font-size:12px;color:var(--text-dim)">${esc(evidence.fold_detail || "—")}</span></p>`,

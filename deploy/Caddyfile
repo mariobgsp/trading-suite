@@ -13,8 +13,8 @@
 	# Old aliases + retired tool paths (mirrors the React-router map the
 	# vanilla 404.html also carries as a client-side fallback).
 	redir /plan / permanent
-	redir /market /scanner.html permanent
-	redir /screener /scanner.html permanent
+	redir /market "/index.html#cari-saham" permanent
+	redir /screener "/index.html#cari-saham" permanent
 	redir /desk / permanent
 	redir /overview / permanent
 	redir /markets / permanent
@@ -38,18 +38,18 @@
 	redir /msci / permanent
 	redir /stealth / permanent
 	redir /wiki / permanent
-	redir /scanner /scanner.html permanent
-	redir /ideas /ideas.html permanent
-	redir /deep /deep.html permanent
-	redir /backtest /backtest.html permanent
-	redir /method /method.html permanent
-	redir /paper /paper.html permanent
-	redir /flow /flow.html permanent
+	redir /scanner "/index.html#cari-saham" permanent
+	redir /ideas "/index.html#ideas" permanent
+	redir /deep "/index.html#cari-saham" permanent
+	redir /backtest "/index.html#uji-strategi" permanent
+	redir /method "/index.html#cara-kerja" permanent
+	redir /paper "/index.html#akun-latihan" permanent
+	redir /flow "/index.html#riset-teknikal" permanent
 
 	@deepTicker path_regexp ^/deep/(.+)
-	redir @deepTicker /deep.html?ticker={re.1} permanent
+	redir @deepTicker "/index.html#ticker={re.1}" permanent
 	@nameTicker path_regexp ^/name/(.+)
-	redir @nameTicker /deep.html?ticker={re.1} permanent
+	redir @nameTicker "/index.html#ticker={re.1}" permanent
 
 	try_files {path} {path}.html /404.html
 	file_server

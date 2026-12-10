@@ -651,6 +651,7 @@ class Plan:
     # the band is capitulation, so the panel that shows the watch shows its
     # failures in the same glance.
     capitulation_evidence: dict[str, object] | None = None
+    washout: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return dict(
@@ -679,6 +680,7 @@ class Plan:
             capitulation_evidence=(
                 dict(self.capitulation_evidence) if self.capitulation_evidence else None
             ),
+            washout=dict(self.washout) if self.washout else None,
             idx=dict(self.idx),
             verdict=dict(self.verdict),
             five_year=dict(self.five_year),

@@ -59,7 +59,7 @@ function renderReady(snap, plan) {
     body: pending.length === 0 ? empty("Tidak ada order yang menunggu. Aturannya sedang menahan, atau posisinya sudah penuh.")
       : table(["Ticker", "Shares", "Stop", "Target", "Hold", "Fills"],
         pending.map((o) => `<tr style="border-bottom:1px solid var(--border)">
-          <td class="mono" style="font-weight:600;color:var(--text)">${esc(o.ticker)}</td>
+          <td class="mono" style="font-weight:600"><a href="deep.html?ticker=${esc(o.ticker)}" style="color:var(--text);text-decoration:none">${esc(o.ticker)}</a></td>
           <td class="mono" style="color:var(--text-faint)">${idr(o.shares)}</td>
           <td class="mono" style="color:var(--text-faint)">${o.stop == null ? "—" : idr(o.stop)}</td>
           <td class="mono" style="color:var(--text-faint)">${o.target == null ? "—" : idr(o.target)}</td>
@@ -74,7 +74,7 @@ function renderReady(snap, plan) {
       : `<div class="card scrollx"><table class="tbl" style="min-width:720px">
         <thead><tr>${["Ticker", "Lots", "Entry", "Last", "Unrealised", "Stop", "Target", "Value"].map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
         <tbody>${positions.map((p) => `<tr style="border-bottom:1px solid var(--border)">
-          <td class="mono" style="font-weight:600;color:var(--text)">${esc(p.ticker)}</td>
+          <td class="mono" style="font-weight:600"><a href="deep.html?ticker=${esc(p.ticker)}" style="color:var(--text);text-decoration:none">${esc(p.ticker)}</a></td>
           <td class="mono">${idr(p.lots)}</td>
           <td class="mono">${idr(p.entry_price)}</td>
           <td class="mono">${p.last_price == null ? "—" : idr(p.last_price)}</td>
@@ -90,7 +90,7 @@ function renderReady(snap, plan) {
     body: trades.length === 0 ? empty("No round trip yet. The first one is the first honest number.")
       : table(["Ticker", "In", "Out", "Entry", "Exit", "P&L", "Return", "Why"],
         trades.map((t) => `<tr style="border-bottom:1px solid var(--border)">
-          <td class="mono" style="font-weight:600;color:var(--text)">${esc(t.ticker)}</td>
+          <td class="mono" style="font-weight:600"><a href="deep.html?ticker=${esc(t.ticker)}" style="color:var(--text);text-decoration:none">${esc(t.ticker)}</a></td>
           <td class="mono" style="color:var(--text-faint)">${esc(t.entry_date)}</td>
           <td class="mono" style="color:var(--text-faint)">${esc(t.exit_date)}</td>
           <td class="mono" style="color:var(--text-faint)">${idr(t.entry_price)}</td>

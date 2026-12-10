@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,23 +9,6 @@
       content="Buku latihan Rp5 juta: order, posisi, dan transaksi dari aturan halaman Hari ini. Riset, bukan saran investasi."
     />
     <link rel="stylesheet" href="css/styles.css" />
-    <style>
-      html { background: #ffffff; }
-      html.dark { background: #121110; }
-    </style>
-    <script>
-      (function () {
-        try {
-          var pref = localStorage.getItem("ts-theme");
-          if (pref !== "light" && pref !== "dark") pref = "system";
-          var dark =
-            pref === "dark" ||
-            (pref !== "light" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          if (dark) document.documentElement.classList.add("dark");
-        } catch (e) { /* private mode: fall through to light */ }
-      })();
-    </script>
   </head>
   <body>
     <a href="#main" class="sr-only skip">Lewati ke konten</a>
@@ -44,7 +27,6 @@
             <span class="mono" data-refresh-flag hidden style="font-size:10px;color:var(--gold)"></span>
             <span class="mono" data-refresh-err hidden style="font-size:10px;color:var(--down)"></span>
           </div>
-          <button type="button" class="themebtn" data-theme-toggle>Auto</button>
         </div>
       </div>
       <nav class="tabs" aria-label="Tugas utama">

@@ -74,22 +74,34 @@ for (const [id, endpoints] of Object.entries(pageEndpoints)) {
 ok("backend routes cover all page endpoints");
 
 // ── 4: shell + redirect markers ───────────────────────────────────────
+// index.html is the single page now. It keeps links to the old routes as
+// fallbacks but navigates in-page; the other pages keep their tab shells.
 const TABS = ["index.html", "scanner.html", "deep.html", "backtest.html"];
+const SECTIONS = ["#hari-ini", "#cari-saham", "#ideas", "#uji-strategi", "#cara-kerja", "#riset-teknikal", "#akun-latihan"];
 for (const [id] of PAGES) {
 	const src = readFileSync(join(fe, `${id}.html`), "utf8");
-	const missing = TABS.filter((t) => !src.includes(`href="${t}"`));
+	// The home page is the page itself; it keeps the other routes as fallbacks.
+	const expected = id === "index" ? TABS.filter((t) => t !== "index.html") : TABS;
+	const missing = expected.filter((t) => !src.includes(`href="${t}"`));
 	if (missing.length) fail(`${id}.html lost nav tabs ${missing.join(", ")}`);
-	if (!src.includes("data-theme-toggle")) fail(`${id}.html lost theme toggle`);
+	if (!src.includes('class="dark"')) fail(`${id}.html lost the dark theme class`);
+	if (src.includes("data-theme-toggle")) fail(`${id}.html still ships a theme toggle`);
 	if (!src.includes("data-refresh")) fail(`${id}.html lost refresh button`);
+	if (id === "index") {
+		const lost = SECTIONS.filter((anchor) => !src.includes(`href="${anchor}"`));
+		if (lost.length) fail(`index.html lost single-page section links ${lost.join(", ")}`);
+		if (!src.includes('src="./js/app.js"')) fail("index.html lost the single-page app module");
+		if (!src.includes("data-slot=")) fail("index.html lost its section slots");
+	}
 }
-ok("shell: nav tabs, theme toggle, refresh button on all pages");
+ok("shell: single page sections + fallback tabs, dark theme, refresh button");
 
 const notFound = readFileSync(join(fe, "404.html"), "utf8");
-for (const needle of ["/deep.html?ticker=", "/plan", "retired"]) {
+for (const needle of ["#ticker=", "/plan", "retired"]) {
 	if (!notFound.includes(needle)) fail(`404.html lost redirect marker ${needle}`);
 }
 const caddy = readFileSync(join(root, "deploy/Caddyfile"), "utf8");
-for (const needle of ["frontend-native", "redir /plan", "path_regexp", "404.html"]) {
+for (const needle of ["frontend-native", "redir /plan", "index.html#cari-saham", "path_regexp", "404.html"]) {
 	if (!caddy.includes(needle)) fail(`deploy/Caddyfile lost marker ${needle}`);
 }
 ok("redirects: 404 fallback + Caddy 301 map intact");

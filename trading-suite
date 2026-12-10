@@ -12,6 +12,8 @@ set -euo pipefail
 #   ./trading-suite.sh logs       # tail background logs
 #   ./trading-suite.sh verify     # backend tests + frontend typecheck
 #   ./trading-suite.sh sync-data  # weekly Yahoo fetch -> local store -> warm plan
+#   ./trading-suite.sh sync-bg    # the same, detached; watch with sync-status
+#   ./trading-suite.sh sync-status # phase, done/total, ETA, liveness, log tail
 #   ./trading-suite.sh clean      # remove build + prune cache
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -126,10 +128,53 @@ cmd_plan() {
 
 # The weekly data plane: fetch the study's 5y Yahoo set, import it into the
 # normalized SQLite store, then compute the persisted plan once. Pass
-# --no-fetch to import an existing study snapshot without touching the network.
+# --no-fetch to import an existing study snapshot without touching the network,
+# --background to detach (pid + log path on stdout), --study-fetch for the
+# study's serial script, --workers/--rate to tune the parallel pull.
 cmd_sync_data() {
   ensure_backend_venv
   (cd "$BACKEND" && .venv/bin/python scripts/sync_market.py "$@")
+}
+
+# Where a sync actually is: the phase it is on, how many tickers are behind it,
+# the rate and ETA, whether the pid it recorded is still alive, and the tail of
+# the detached log. Reads backend/data/sync-status.json, which every phase writes.
+cmd_sync_status() {
+  local status="$BACKEND/data/sync-status.json"
+  local log="$BACKEND/logs/sync.log"
+  [[ -f "$status" ]] || die "no sync has run yet — start one with ./trading-suite sync-bg"
+  "$BACKEND/.venv/bin/python" - "$status" <<'PY'
+import json, os, sys
+from pathlib import Path
+
+status = Path(sys.argv[1])
+try:
+    doc = json.loads(status.read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    print(f"unreadable status file: {exc}")
+    raise SystemExit(1)
+
+pid = doc.get("pid")
+alive = False
+if pid:
+    try:
+        os.kill(int(pid), 0)
+        alive = True
+    except (OSError, ValueError):
+        alive = False
+
+fields = ("state", "phase", "done", "total", "rate", "eta_seconds", "failures", "error")
+line = " · ".join(f"{k}={doc[k]}" for k in fields if doc.get(k) not in (None, ""))
+print(line or "(empty status)")
+print(
+    f"pid={pid} running={'yes' if alive else 'no'} | "
+    f"updated={doc.get('updated_at')} | started={doc.get('started_at')}"
+)
+PY
+  if [[ -f "$log" ]]; then
+    printf '\n\033[2m— %s (tail) —\033[0m\n' "$log"
+    tail -n 12 "$log"
+  fi
 }
 
 # The two checks that decide whether the claims on screen are still true: the
@@ -162,6 +207,8 @@ case "${1:-run}" in
   run|dev)      cmd_run ;;
   plan)         shift; cmd_plan "$@" ;;
   sync-data)    shift; cmd_sync_data "$@" ;;
+  sync-bg)      shift; cmd_sync_data --background "$@" ;;
+  sync-status)  cmd_sync_status ;;
   stop)         cmd_stop ;;
   logs)         cmd_logs ;;
   build)        cmd_build ;;
@@ -169,5 +216,5 @@ case "${1:-run}" in
   lan)          cmd_lan ;;
   verify)       cmd_verify ;;
   clean)        cmd_clean ;;
-  *) echo "Usage: $0 {run|dev|plan|sync-data|build|start|lan|stop|logs|verify|clean}"; exit 1 ;;
+  *) echo "Usage: $0 {run|dev|plan|sync-data|sync-bg|sync-status|build|start|lan|stop|logs|verify|clean}"; exit 1 ;;
 esac

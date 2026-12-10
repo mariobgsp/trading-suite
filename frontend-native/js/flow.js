@@ -133,8 +133,9 @@ export function flowSvg(series) {
 
 function detailHead(card, series) {
   return `<div style="margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px">
-    <span class="font-display" style="font-size:24px;font-weight:600;color:var(--text)">${esc(series.ticker)}</span>
+    <a href="deep.html?ticker=${esc(series.ticker)}" class="font-display" style="font-size:24px;font-weight:600;color:var(--text);text-decoration:none">${esc(series.ticker)}</a>
     <span class="mono" style="font-size:11px;color:var(--text-ghost)">${esc(card?.name ?? "—")}</span>
+    <a href="deep.html?ticker=${esc(series.ticker)}" class="mono" style="font-size:10px;color:var(--text-ghost);text-decoration:underline;text-underline-offset:2px">detail lengkap ↗</a>
     ${card ? `<span class="tabular mono" style="margin-left:auto;font-size:16px;color:var(--text-dim)">${fmtIdr(card.price)}</span>${changeBadge(card.change_pct)}` : ""}
     <div class="mono" style="width:100%;font-size:10px;color:var(--text-ghost)">as of ${esc(series.source.as_of)} · ${esc(series.source.flow)} · quality ${esc(series.source.quality)}${series.cache ? series.cache.hit ? ` · cache ${series.cache.age_seconds}s` : " · computed" : ""}</div>
   </div>`;

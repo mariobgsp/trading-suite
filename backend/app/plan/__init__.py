@@ -34,6 +34,7 @@ from . import method as M
 from . import regimes as R
 from . import screen as S
 from . import verdict as V
+from . import washout as W
 from .bars import (
     COVERAGE_FLOOR,
     DATA_STALE_AFTER_DAYS,
@@ -76,7 +77,7 @@ _active: tuple[BarsSource, str] = (default_source(), "default")
 # hand when the rule chain changes.
 # Codes: compute_error (the screen raised), cache_error (the artifact store
 # raised). Both leave the in-memory plan path intact.
-PLAN_CACHE_VERSION = "v2"
+PLAN_CACHE_VERSION = "v3"  # v3: payload carries the washout signal case
 PLAN_CACHE_TTL = int(os.getenv("PLAN_CACHE_TTL_SECONDS", str(8 * 86400)))
 SCAN_CACHE_VERSION = "v6"  # v3: rows carry counted reversal support/resistance
 
@@ -138,6 +139,7 @@ def invalidate() -> None:
     M.clear_cache()
     S.clear_history_cache()
     R.clear_cache()
+    W.clear_cache()
     # The persisted plan belongs to the old data snapshot; drop it so a manual
     # refresh is not shadowed by the startup artifact.
     computed_cache.clear("plan")
@@ -352,6 +354,15 @@ def plan(as_of: date | None = None, exit_method: str | None = None) -> Plan:
         next_session_basis=next_basis,
         frequency=M.regime_frequency(),
     )
+    washout_case = None
+    if regime.band == "capitulation":
+        washout_case = W.case(
+            frames,
+            session,
+            regime.breadth,
+            watchlist=tuple(watchlist),
+            withheld=bool(verdict.state == "DATA_UNSAFE"),
+        )
     result = Plan(
         as_of=as_of_date,
         session_label=as_of_date.strftime("%a %d %b %Y"),
@@ -421,6 +432,7 @@ def plan(as_of: date | None = None, exit_method: str | None = None) -> Plan:
         # presenting a lead as a result, which is the one thing this app must not
         # do with this rule.
         capitulation_evidence=(R.capitulation_evidence() if cap_watch else None),
+        washout=washout_case,
     )
     with _lock:
         _cache[key] = result

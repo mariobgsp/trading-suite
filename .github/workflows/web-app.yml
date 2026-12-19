@@ -37,7 +37,7 @@ jobs:
       run:
         working-directory: core
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/cache@v4
         with:
@@ -68,10 +68,10 @@ jobs:
       # skipped (see the test step).
       HAS_STUDY_TOKEN: ${{ secrets.STUDY_REPO_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check out the study docs (optional, needs the secret)
         if: env.HAS_STUDY_TOKEN == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: mariobgsp/trading-backtest-docs
           token: ${{ secrets.STUDY_REPO_TOKEN }}
@@ -104,7 +104,7 @@ jobs:
     name: Frontend syntax check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

@@ -46,6 +46,9 @@ int main(int argc, char *argv[]) {
     if (checkOnly)
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
+    // WebEngine's Chromium GL context must share with Qt Quick's, or the
+    // view can come up blank on some drivers.
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QGuiApplication app(argc, argv);
     app.setApplicationName("trading-suite-linux");
     app.setApplicationVersion("0.1.0");

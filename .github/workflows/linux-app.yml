@@ -38,6 +38,7 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-controls \
             qml6-module-qtquick-layouts qml6-module-qtquick-window \
             qml6-module-qtwebengine qml6-module-qtqml-workerscript \
+            qml6-module-qtquick-templates qml6-module-qtquick-shapes \
             fonts-liberation
       - name: Configure
         run: cmake -S linux -B linux/build -DCMAKE_BUILD_TYPE=Release

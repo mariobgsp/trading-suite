@@ -519,7 +519,7 @@ One workflow per app, all source-controlled in `.github/workflows/`. Full detail
 
 The Python job checks out the private study repo (`trading-backtest-docs`) when the `STUDY_REPO_TOKEN` secret exists, and runs the full fast suite. Without that secret, only the study-reading tests are skipped (citations, evidence tiers, one verdict test); everything else still runs. Dependabot opens weekly update PRs for GitHub Actions, Cargo, and pip.
 
-Branch protection rules for `main`, `master`, and the per-app `master-*` branches are documented in [WORKFLOW.md](WORKFLOW.md#branch-rules).
+Branch protection rules for `main` are documented in [WORKFLOW.md](WORKFLOW.md#branch-rules).
 
 Any workflow can also be started by hand from the Actions tab (`workflow_dispatch`).
 

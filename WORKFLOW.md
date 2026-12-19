@@ -126,32 +126,21 @@ any code change: the workflow for that app must go green first.
 
 ## Branch rules
 
-Five long-lived branches carry protection rules. Every one of them
-requires changes to land by pull request (zero approvals: this is a
-solo-operated repo, and the PR is the gate, not a second reviewer),
-and all of them refuse force pushes and deletions.
+`main` is the only long-lived branch, and it is protected:
 
-| Branch | Required status checks | Admins enforced | Conversations |
-| --- | --- | --- | --- |
-| `main` | none | yes | not required |
-| `master` | none | yes | not required |
-| `master-web` | Rust core build and test, Python backend tests, Frontend syntax check | no | must resolve |
-| `master-linux` | Build and test (Qt6, offscreen) | no | must resolve |
-| `master-android` | Build APK | no | must resolve |
+- Changes land by pull request. Zero approvals are required: this is a
+  solo-operated repo, and the PR is the gate, not a second reviewer.
+- Admins are enforced too, so there is no direct-push back door.
+- Force pushes and branch deletion are refused.
+- No status checks are required, and conversation resolution is not
+  required. The workflows are path-filtered, so a docs-only PR triggers
+  no runs at all; requiring checks would deadlock exactly those PRs.
+  Checks still run and stay visible on every PR that touches code.
 
-Required checks are strict: the branch must be up to date with its
-target before merging.
-
-Why `main`/`master` require no status checks: the workflows are
-path-filtered, so a docs-only PR triggers no runs at all. Requiring
-checks there would deadlock exactly those PRs. The checks still run
-and stay visible on every PR that touches code.
-
-Why admins are not enforced on the app branches: the repo has one
-operator. If a required check ever wedges on an app branch (for
-example an upstream runner outage), the owner can still merge an
-emergency fix. `main` and `master` keep admins enforced because
-they are the release source.
+Per-app master branches (`master-web`, `master-linux`,
+`master-android`) were tried briefly and removed: one protected
+`main` is the whole rule set, and path filters already keep each
+app's CI scoped to its own files.
 
 ## Run it locally (same commands CI runs)
 

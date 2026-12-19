@@ -110,9 +110,19 @@ ApplicationWindow {
                 visible: backend.state === "failed"
                 text: qsTr("Try again")
                 highlighted: true
-                Material.roundedScale: theme.radius
                 focusPolicy: Qt.NoFocus
                 onClicked: backend.start()
+                // Material.roundedScale arrived in Qt 6.5 (Ubuntu 24.04 ships
+                // 6.4, where assigning it fails the whole file load). Set it
+                // dynamically, and again when the theme's rounding changes.
+                function applyRounding() {
+                    try { retryButton.Material.roundedScale = theme.radius } catch (e) {}
+                }
+                Component.onCompleted: applyRounding()
+                Connections {
+                    target: theme
+                    function onChanged() { retryButton.applyRounding() }
+                }
                 contentItem: Label {
                     text: retryButton.text
                     font: retryButton.font

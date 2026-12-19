@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Trading Suite
+Name[da]=Trading Suite
+Comment=IDX stock scanner desk: plan, scanner, ideas and backtest
+Comment[da]=IDX-aktiescanner: plan, scanner, ideer og backtest
+Exec=trading-suite-linux
+Icon=trading-suite-linux
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=trading-suite-linux

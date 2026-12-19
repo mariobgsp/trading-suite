@@ -106,6 +106,10 @@ def write(key: str, payload: dict[str, Any]) -> None:
     db.set(key, {"saved_at": time.time(), "payload": payload})
 
 
+def exists(key: str) -> bool:
+    return db.get(key) is not None
+
+
 def delete(key: str) -> None:
     db.delete(key)
 
@@ -157,6 +161,12 @@ def stats(namespace: str) -> dict[str, Any]:
 def clear(namespace: str) -> int:
     removed = 0
     for key in db.keys(f"{PREFIX}{namespace}:"):
+        db.delete(key)
+        removed += 1
+    # The Rust edge serves default-request payloads from stable aliases
+    # (computed:stable:<namespace>:<version>); clearing the namespace must
+    # drop those too, or the edge keeps serving the old payload.
+    for key in db.keys(f"{PREFIX}stable:{namespace}:"):
         db.delete(key)
         removed += 1
     return removed

@@ -48,6 +48,58 @@ CORS list already allows. If your browser resolves `localhost` to IPv6 while
 the backend is IPv4, open `http://127.0.0.1:5173` instead.
 </details>
 
+## Stack: Rust edge, Python brain, vanilla pages
+
+One small Rust binary sits in front of the Python API. The pages stay
+plain HTML/JS with no build step; Python stays the only place that fetches
+data or runs the plan rule chain (so the study-conformance tests keep
+diffing the same code); Rust owns everything on the request path that is
+expensive only because it is repeated:
+
+```
+browser ── :5173 ──▶ trading-core (Rust, 7 MB binary, ~10 MB idle RSS)
+                      ├─ serves frontend-native/ same-origin (no CORS hop, no second server)
+                      ├─ GET /api/plan, /api/scanner → persisted payload in cache.db
+                      │    (computed:stable:* rows Python stamps; scanner freshness merged live)
+                      ├─ POST /internal/indicators → indicator kernel (golden-tested vs pandas)
+                      └─ everything else ──proxy──▶ Python FastAPI :8000
+```
+
+| Piece | Owns |
+| --- | --- |
+| `core/` (Rust) | Static serving, gzip, the two hot default reads, the indicator bundle kernel |
+| `backend/` (Python) | yfinance/IDX fetching, the SQLite SWR cache, the plan rule chain and its caches, every other route |
+| `frontend-native/` | Vanilla HTML/JS pages; `api.js` probes same-origin on :5173 and falls back to :8000 |
+
+Measured warm, same session, direct Python :8000 vs Rust :5173: plan
+**9.0 ms → 0.5 ms**, scanner **10.9 ms → 0.36 ms**, indicator bundle over
+500 bars **6.4 ms (pandas) → 1.2 ms** through the HTTP kernel, scanner wire
+size **162 KB → 21 KB** gzipped. The idle Python backend is ~400 MB RSS
+(pandas import); the core is ~10 MB.
+
+Every Rust shortcut degrades to the Python path, never to a new error:
+a cache miss, an expired stamp, or any query variant (`as_of`, exit method)
+proxies to Python, which computes and re-stamps; the indicator route falls
+back to pandas when the core is unreachable. `TS_FRONTEND=python
+./trading-suite run` restores the old python-server layout entirely.
+Payloads are served byte-verbatim from the stored text, so no float is
+re-serialised on the hot path; the indicator kernel matches pandas exactly
+except for occasional one-unit (0.0001) rounding-boundary flips in long
+rolling windows — see the tolerance in `core/tests/indicators_golden.rs`.
+
+Run it: `./trading-suite run` builds the core on first use (cargo from
+`~/.cargo/bin`) and starts backend + core together; `stop` kills both.
+Manual: `cargo build --release --manifest-path core/Cargo.toml`, then run
+the binary with `FRONTEND_DIR`, `CACHE_DB`, and `PYTHON_API` set.
+
+### Linux app
+
+`./trading-suite linux` builds and opens the desktop app in [`linux/`](linux/README.md):
+a Qt Quick window (WebEngine shell, Omarchy-style) that loads the desk from
+the Rust core. It starts the backend and core when they are not running,
+and leaves terminal-started servers alone. Install it into the app launcher
+with `cmake --install linux/build --prefix ~/.local` after a build.
+
 ## The four tabs
 
 | Tab | Route | The question it answers |
@@ -399,6 +451,9 @@ consolidation's unused groups (`/api/overview`, `/api/intel`, `/api/screener`,
 | `backend/tests/test_plan_*.py`, `test_flow_*.py`, `test_case*.py`, `test_market_batch.py` | conformance, citations, sizing, verdict, refresh, regimes; Flow proxy and causality; the invest case; batch fetch/split/fallback/throttle |
 | `docs/architecture/*.puml` | diagrams of the **earlier** 5-route desk — not redrawn for this app |
 | `trading-suite` | the one runner: backend, frontend, sync, verify |
+| `core/` | the Rust edge: static serving, cached plan/scanner reads, indicator kernel, Python proxy |
+| `linux/` | the desktop app (Qt Quick + WebEngine shell, CMake) |
+| `.github/workflows/{web-app,linux-app,android-app,release}.yml`, `WORKFLOW.md` | GitHub Actions CI/CD per app plus the tagged release; see the CI/CD section below |
 
 `backend/app/plan/README.md` documents the module itself: the seam, the evidence
 tiers, the size rule, the verdict machine and what it still cannot claim.
@@ -446,6 +501,25 @@ frontend reads `VITE_API_URL` instead with the same default.
   `uv pip install --python backend/.venv/bin/python pytest`.
 - **Frontend**: `for f in frontend-native/js/*.js; do node --check "$f"; done` (no build step — static files).
 
+
+## CI/CD on GitHub
+
+![Web app workflow](https://github.com/mariobgsp/trading-suite/actions/workflows/web-app.yml/badge.svg)
+![Linux app workflow](https://github.com/mariobgsp/trading-suite/actions/workflows/linux-app.yml/badge.svg)
+![Android app workflow](https://github.com/mariobgsp/trading-suite/actions/workflows/android-app.yml/badge.svg)
+
+One workflow per app, all source-controlled in `.github/workflows/`. Full detail — triggers, jobs, artifacts, secrets, and local reproduction commands — lives in [`WORKFLOW.md`](WORKFLOW.md).
+
+| Workflow | Runs on | Jobs | Artifact per run |
+| --- | --- | --- | --- |
+| `web-app.yml` | push/PR touching `core/`, `backend/`, `frontend-native/`, `trading-suite`, or the workflow itself | Rust test + release build, Python fast suite, frontend `node --check` | `trading-core` binary |
+| `linux-app.yml` | push/PR touching `linux/` | CMake Qt6 build, `qmllint`, offscreen `ctest` | `trading-suite-linux` binary |
+| `android-app.yml` | push/PR touching `android/` or `frontend-native/` | SDK 36 APK build through `android/build.sh` | `trading-suite.apk` (debug-signed) |
+| `release.yml` | tag `v*.*.*` only | calls all three above, then publishes one GitHub Release | all three files on the release |
+
+The Python job checks out the private study repo (`trading-backtest-docs`) when the `STUDY_REPO_TOKEN` secret exists, and runs the full fast suite. Without that secret, only the study-reading tests are skipped (citations, evidence tiers, one verdict test); everything else still runs. Dependabot opens weekly update PRs for GitHub Actions, Cargo, and pip.
+
+Any workflow can also be started by hand from the Actions tab (`workflow_dispatch`).
 
 ## Known gaps
 

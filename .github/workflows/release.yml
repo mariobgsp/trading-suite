@@ -1,0 +1,55 @@
+name: Release
+
+# Tagged releases only (vX.Y.Z). Builds all three apps by calling their CI
+# workflows, then publishes one GitHub release with every artifact.
+# The Android APK carries a CI-generated debug signature; see the
+# android-app workflow header. Everything else is a plain binary.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  web:
+    uses: ./.github/workflows/web-app.yml
+    secrets: inherit
+  linux:
+    uses: ./.github/workflows/linux-app.yml
+    secrets: inherit
+  android:
+    uses: ./.github/workflows/android-app.yml
+    secrets: inherit
+
+  publish:
+    name: Publish GitHub release
+    needs: [web, linux, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trading-core
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: trading-suite-linux
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: trading-suite-apk
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/trading-core
+            dist/trading-suite-linux
+            dist/trading-suite.apk
+          fail_on_unmatched_files: true
+          generate_release_notes: true

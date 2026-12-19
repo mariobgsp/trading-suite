@@ -92,6 +92,29 @@ def _source_stamp(source: BarsSource, label: str) -> str:
     return label
 
 
+def _stable_key(namespace: str, version: str) -> str:
+    """The default-request alias the Rust edge serves (core/src/main.rs).
+
+    The digest key needs the data stamp, which only this process can build;
+    the edge cannot. So the current default payload is also stamped under a
+    fixed alias, and the edge answers from it until its TTL claims it stale.
+    """
+    return f"computed:stable:{namespace}:{version}"
+
+
+def _stamp_stable(namespace: str, version: str, payload: dict) -> None:
+    try:
+        computed_cache.write(_stable_key(namespace, version), payload)
+    except Exception as exc:  # noqa: BLE001 - the alias is an optimisation, never a blocker
+        log.warning("stable alias %s not stamped: %s", namespace, exc)
+
+
+def _ensure_stable(namespace: str, version: str, payload: dict) -> None:
+    """Backfill the alias from an existing digest-keyed hit (upgrade path)."""
+    if not computed_cache.exists(_stable_key(namespace, version)):
+        _stamp_stable(namespace, version, payload)
+
+
 def plan_cache_key(as_of: date | None = None, exit_method: str | None = None) -> str:
     """The identity of one computed plan: data snapshot + request + method."""
     source, label = _active
@@ -122,9 +145,13 @@ def plan_payload(as_of: date | None = None, exit_method: str | None = None) -> d
     cached = computed_cache.read(key, PLAN_CACHE_TTL)
     if cached is not None:
         payload, _meta = cached
+        if as_of is None and exit_method is None:
+            _ensure_stable("plan", PLAN_CACHE_VERSION, payload)
         return payload
     payload = plan(as_of, exit_method).as_dict()
     computed_cache.write(key, payload)
+    if as_of is None and exit_method is None:
+        _stamp_stable("plan", PLAN_CACHE_VERSION, payload)
     return payload
 
 
@@ -194,9 +221,13 @@ def scan_payload(as_of: date | None = None) -> dict:
     cached = computed_cache.read(key, PLAN_CACHE_TTL)
     if cached is not None:
         payload, _meta = cached
+        if as_of is None:
+            _ensure_stable("scan", SCAN_CACHE_VERSION, payload)
     else:
         payload = _scan(as_of)
         computed_cache.write(key, payload)
+        if as_of is None:
+            _stamp_stable("scan", SCAN_CACHE_VERSION, payload)
     payload = dict(payload)
     payload["freshness"] = _freshness(date.fromisoformat(str(payload["as_of"])))
     return payload

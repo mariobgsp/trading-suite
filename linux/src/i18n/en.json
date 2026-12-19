@@ -1,0 +1,15 @@
+{
+  "Backend environment missing: %1": "Backend environment missing: %1",
+  "Checking Trading Suite…": "Checking Trading Suite…",
+  "Loading…": "Loading…",
+  "No Trading Suite checkout found. Set TRADING_SUITE_ROOT.": "No Trading Suite checkout found. Set TRADING_SUITE_ROOT.",
+  "No Trading Suite answering at %1": "No Trading Suite answering at %1",
+  "Quit": "Quit",
+  "Reload the page": "Reload the page",
+  "Rust core not built. Run ./trading-suite build in %1": "Rust core not built. Run ./trading-suite build in %1",
+  "Show or hide the shortcuts": "Show or hide the shortcuts",
+  "Starting Trading Suite…": "Starting Trading Suite…",
+  "Timed out waiting for Trading Suite at %1": "Timed out waiting for Trading Suite at %1",
+  "Trading Suite did not start": "Trading Suite did not start",
+  "Try again": "Try again"
+}

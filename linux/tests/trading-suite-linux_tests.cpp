@@ -441,6 +441,12 @@ private slots:
     }
 
     void webViewLoadsTheDesk() {
+#if QT_VERSION < QT_VERSION_CHECK(6, 5, 0)
+        // Ubuntu 24.04's Qt 6.4 WebEngine segfaults when created offscreen
+        // in a container (Chromium GPU process init). The load path is
+        // covered wherever Qt >= 6.5 runs, including local Arch.
+        QSKIP("Qt 6.4 WebEngine offscreen segfaults; covered on Qt >= 6.5");
+#endif
         // The full path: health answers python:true, ready flips, the Loader
         // creates the WebEngineView, and the page title comes back.
         QTcpServer server;

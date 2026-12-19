@@ -52,7 +52,7 @@ jobs:
         run: cargo test
       - name: Build release binary
         run: cargo build --release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: trading-core
           path: core/target/release/trading-core

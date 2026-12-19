@@ -36,11 +36,17 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
       - name: Install platform and build-tools API 36
+        # The runner image already carries an SDK with cmdline-tools; use its
+        # sdkmanager directly. (setup-android@v3 asks sdkmanager for the
+        # legacy tools package, which current SDK repositories no longer have.)
         run: |
+          set -euo pipefail
+          SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n1)"
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
           echo "ANDROID_HOME=${ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - name: Build the APK
         run: bash android/build.sh
       - uses: actions/upload-artifact@v4

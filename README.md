@@ -451,6 +451,9 @@ consolidation's unused groups (`/api/overview`, `/api/intel`, `/api/screener`,
 | `backend/tests/test_plan_*.py`, `test_flow_*.py`, `test_case*.py`, `test_market_batch.py` | conformance, citations, sizing, verdict, refresh, regimes; Flow proxy and causality; the invest case; batch fetch/split/fallback/throttle |
 | `docs/architecture/*.puml` | diagrams of the **earlier** 5-route desk — not redrawn for this app |
 | `trading-suite` | the one runner: backend, frontend, sync, verify |
+| `core/` | the Rust edge: static serving, cached plan/scanner reads, indicator kernel, Python proxy |
+| `linux/` | the desktop app (Qt Quick + WebEngine shell, CMake) |
+| `.github/workflows/{web-app,linux-app,android-app,release}.yml`, `WORKFLOW.md` | GitHub Actions CI/CD per app plus the tagged release; see the CI/CD section below |
 
 `backend/app/plan/README.md` documents the module itself: the seam, the evidence
 tiers, the size rule, the verdict machine and what it still cannot claim.
@@ -498,6 +501,25 @@ frontend reads `VITE_API_URL` instead with the same default.
   `uv pip install --python backend/.venv/bin/python pytest`.
 - **Frontend**: `for f in frontend-native/js/*.js; do node --check "$f"; done` (no build step — static files).
 
+
+## CI/CD on GitHub
+
+![Web app workflow](https://github.com/mariobgsp/trading-suite/actions/workflows/web-app.yml/badge.svg)
+![Linux app workflow](https://github.com/mariobgsp/trading-suite/actions/workflows/linux-app.yml/badge.svg)
+![Android app workflow](https://github.com/mariobgsp/trading-suite/actions/workflows/android-app.yml/badge.svg)
+
+One workflow per app, all source-controlled in `.github/workflows/`. Full detail — triggers, jobs, artifacts, secrets, and local reproduction commands — lives in [`WORKFLOW.md`](WORKFLOW.md).
+
+| Workflow | Runs on | Jobs | Artifact per run |
+| --- | --- | --- | --- |
+| `web-app.yml` | push/PR touching `core/`, `backend/`, `frontend-native/`, `trading-suite`, or the workflow itself | Rust test + release build, Python fast suite, frontend `node --check` | `trading-core` binary |
+| `linux-app.yml` | push/PR touching `linux/` | CMake Qt6 build, `qmllint`, offscreen `ctest` | `trading-suite-linux` binary |
+| `android-app.yml` | push/PR touching `android/` or `frontend-native/` | SDK 36 APK build through `android/build.sh` | `trading-suite.apk` (debug-signed) |
+| `release.yml` | tag `v*.*.*` only | calls all three above, then publishes one GitHub Release | all three files on the release |
+
+The Python job checks out the private study repo (`trading-backtest-docs`) when the `STUDY_REPO_TOKEN` secret exists, and runs the full fast suite. Without that secret, only the study-reading tests are skipped (citations, evidence tiers, one verdict test); everything else still runs. Dependabot opens weekly update PRs for GitHub Actions, Cargo, and pip.
+
+Any workflow can also be started by hand from the Actions tab (`workflow_dispatch`).
 
 ## Known gaps
 

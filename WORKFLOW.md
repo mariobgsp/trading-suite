@@ -124,6 +124,35 @@ any code change: the workflow for that app must go green first.
 - Each CI workflow cancels superseded runs on the same ref
   (`concurrency` group per workflow + ref). Release runs never cancel.
 
+## Branch rules
+
+Five long-lived branches carry protection rules. Every one of them
+requires changes to land by pull request (zero approvals: this is a
+solo-operated repo, and the PR is the gate, not a second reviewer),
+and all of them refuse force pushes and deletions.
+
+| Branch | Required status checks | Admins enforced | Conversations |
+| --- | --- | --- | --- |
+| `main` | none | yes | not required |
+| `master` | none | yes | not required |
+| `master-web` | Rust core build and test, Python backend tests, Frontend syntax check | no | must resolve |
+| `master-linux` | Build and test (Qt6, offscreen) | no | must resolve |
+| `master-android` | Build APK | no | must resolve |
+
+Required checks are strict: the branch must be up to date with its
+target before merging.
+
+Why `main`/`master` require no status checks: the workflows are
+path-filtered, so a docs-only PR triggers no runs at all. Requiring
+checks there would deadlock exactly those PRs. The checks still run
+and stay visible on every PR that touches code.
+
+Why admins are not enforced on the app branches: the repo has one
+operator. If a required check ever wedges on an app branch (for
+example an upstream runner outage), the owner can still merge an
+emergency fix. `main` and `master` keep admins enforced because
+they are the release source.
+
 ## Run it locally (same commands CI runs)
 
 ```sh

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -20,6 +22,32 @@ from app.market import (
 from app.movers import fetch_universe, sector_performance, top_movers
 
 router = APIRouter(prefix="/api/market", tags=["market"])
+logger = logging.getLogger(__name__)
+
+
+def _indicator_bundle(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """The Rust kernel when the runner wired one in (RUST_CORE_URL); pandas otherwise.
+
+    The kernel reproduces compute_indicators exactly (core/tests golden test
+    diffs the two), and any failure - core down, bad shape, timeout - falls
+    back to pandas rather than failing the chart.
+    """
+    base = os.getenv("RUST_CORE_URL", "").rstrip("/")
+    if base:
+        try:
+            import requests
+
+            resp = requests.post(
+                f"{base}/internal/indicators", json={"history": records}, timeout=3
+            )
+            if resp.status_code == 200:
+                bundle = resp.json()
+                if isinstance(bundle, dict) and "columns" in bundle and "latest" in bundle:
+                    return bundle
+            logger.warning("rust indicators -> %s, pandas fallback", resp.status_code)
+        except Exception as exc:  # noqa: BLE001 - fallback is the reliability contract
+            logger.warning("rust indicators unreachable (%s), pandas fallback", exc)
+    return compute_indicators(records)
 
 
 @router.get("/indices")
@@ -55,7 +83,7 @@ async def history(
 ) -> dict[str, Any]:
     """OHLCV history + indicator bundle for charting."""
     records = await asyncio.to_thread(fetch_history, ticker, period, interval, force)
-    indicators = compute_indicators(records)
+    indicators = await asyncio.to_thread(_indicator_bundle, records)
     return {
         "symbol": ticker,
         "period": period,

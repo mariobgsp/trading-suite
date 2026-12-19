@@ -1,0 +1,15 @@
+{
+  "Backend environment missing: %1": "Backend-miljø mangler: %1",
+  "Checking Trading Suite…": "Tjekker Trading Suite…",
+  "Loading…": "Indlæser…",
+  "No Trading Suite checkout found. Set TRADING_SUITE_ROOT.": "Ingen Trading Suite-opsætning fundet. Angiv TRADING_SUITE_ROOT.",
+  "No Trading Suite answering at %1": "Ingen Trading Suite svarer på %1",
+  "Quit": "Afslut",
+  "Reload the page": "Genindlæs siden",
+  "Rust core not built. Run ./trading-suite build in %1": "Rust-kerne ikke bygget. Kør ./trading-suite build i %1",
+  "Show or hide the shortcuts": "Vis eller skjul genvejene",
+  "Starting Trading Suite…": "Starter Trading Suite…",
+  "Timed out waiting for Trading Suite at %1": "Ventetiden på Trading Suite ved %1 udløb",
+  "Trading Suite did not start": "Trading Suite startede ikke",
+  "Try again": "Prøv igen"
+}

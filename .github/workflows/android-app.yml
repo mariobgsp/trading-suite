@@ -1,0 +1,50 @@
+name: Android app
+
+# The phone shell in android/: a WebView over the desk, built without
+# Gradle (aapt2, javac, d8, zipalign, apksigner — see android/build.sh).
+# The APK is signed with the debug keystore build.sh generates, so it is
+# installable for testing but is not a store release.
+
+on:
+  push:
+    paths:
+      - "android/**"
+      - "frontend-native/**"
+      - ".github/workflows/android-app.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "frontend-native/**"
+      - ".github/workflows/android-app.yml"
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install platform and build-tools API 36
+        run: |
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build the APK
+        run: bash android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trading-suite-apk
+          path: android/trading-suite.apk
+          if-no-files-found: error

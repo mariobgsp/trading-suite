@@ -10,7 +10,8 @@ set -euo pipefail
 #   ./trading-suite.sh lan        # backend on the LAN, for the phone app
 #   ./trading-suite.sh stop       # kill dev servers started by run
 #   ./trading-suite.sh logs       # tail background logs
-#   ./trading-suite.sh verify     # backend tests + frontend typecheck
+#   ./trading-suite.sh verify     # backend tests + frontend typecheck + rust tests
+#   ./trading-suite.sh linux      # build + open the Linux desktop app (linux/)
 #   ./trading-suite.sh sync-data  # weekly Yahoo fetch -> local store -> warm plan
 #   ./trading-suite.sh sync-bg    # the same, detached; watch with sync-status
 #   ./trading-suite.sh sync-status # phase, done/total, ETA, liveness, log tail
@@ -27,6 +28,12 @@ die()  { printf "\033[31m[error]\033[0m %s\n" "$*"; exit 1; }
 
 FRONTEND="$ROOT/frontend-native"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
+CORE="$ROOT/core"
+CORE_BIN="$CORE/target/release/trading-core"
+LINUX_DIR="$ROOT/linux"
+# rust = the core binary serves the pages and proxies /api (default);
+# python = the old python3 http.server fallback (no proxy, api.js probes :8000)
+TS_FRONTEND="${TS_FRONTEND:-rust}"
 
 ensure_backend_venv() {
   # Codes for the sync command: backend_missing, sync_failed.
@@ -35,22 +42,50 @@ ensure_backend_venv() {
   fi
 }
 
+ensure_core() {
+  export PATH="$HOME/.cargo/bin:$PATH"
+  command -v cargo >/dev/null 2>&1 || die "cargo not found — install Rust via rustup, or run: TS_FRONTEND=python ./trading-suite run"
+  if [[ ! -x "$CORE_BIN" ]] || [[ -n "$(find "$CORE/src" "$CORE/Cargo.toml" -newer "$CORE_BIN" -print -quit 2>/dev/null)" ]]; then
+    info "building Rust core (first build pulls crates, about a minute)..."
+    cargo build --release --manifest-path "$CORE/Cargo.toml" || die "Rust core build failed — see output above"
+  fi
+}
+
+core_url() {
+  if [[ "$TS_FRONTEND" == "python" ]]; then printf ''; else printf 'http://127.0.0.1:%s' "$FRONTEND_PORT"; fi
+}
+
+start_frontend() {
+  local bind="${1:-127.0.0.1}"
+  if [[ "$TS_FRONTEND" == "python" ]]; then
+    (cd "$FRONTEND" && nohup python3 -m http.server "$FRONTEND_PORT" --bind "$bind" > "$PID_DIR/frontend.log" 2>&1 & echo $! > "$PID_DIR/frontend.pid")
+    return
+  fi
+  ensure_core
+  FRONTEND_DIR="$FRONTEND" CACHE_DB="$BACKEND/data/cache/cache.db" PYTHON_API="http://127.0.0.1:8000" \
+    BIND="$bind" PORT="$FRONTEND_PORT" \
+    nohup "$CORE_BIN" > "$PID_DIR/core.log" 2>&1 & echo $! > "$PID_DIR/core.pid"
+}
+
 cmd_run() {
   ensure_backend_venv
   info "starting backend :8000 and frontend :$FRONTEND_PORT (logs: $PID_DIR)..."
-  # backend
-  nohup "$BACKEND/.venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload --app-dir "$BACKEND" \
+  # backend — RUST_CORE_URL stays empty in python-frontend mode
+  RUST_CORE_URL="$(core_url)" nohup "$BACKEND/.venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload --app-dir "$BACKEND" \
     > "$PID_DIR/backend.log" 2>&1 & echo $! > "$PID_DIR/backend.pid"
-  # frontend — static files, no build step; the backend's CORS allows :5173
-  (cd "$FRONTEND" && nohup python3 -m http.server "$FRONTEND_PORT" --bind 127.0.0.1 > "$PID_DIR/frontend.log" 2>&1 & echo $! > "$PID_DIR/frontend.pid")
+  # frontend — the Rust core serves the pages and proxies /api same-origin
+  start_frontend 127.0.0.1
   sleep 3
   if kill -0 "$(cat "$PID_DIR/backend.pid")" 2>/dev/null; then info "backend up  → http://localhost:8000  (health /api/health)"; else warn "backend failed — see $PID_DIR/backend.log"; fi
-  if kill -0 "$(cat "$PID_DIR/frontend.pid")" 2>/dev/null; then info "frontend up → http://localhost:$FRONTEND_PORT"; else warn "frontend failed — see $PID_DIR/frontend.log"; fi
+  local front_pid="$PID_DIR/frontend.pid"; [[ "$TS_FRONTEND" == "python" ]] || front_pid="$PID_DIR/core.pid"
+  if [[ -f "$front_pid" ]] && kill -0 "$(cat "$front_pid")" 2>/dev/null; then info "frontend up → http://localhost:$FRONTEND_PORT"; else warn "frontend failed — see $PID_DIR/core.log $PID_DIR/frontend.log"; fi
   # The backend reads the study's universe on the first plan, so give it a moment
   # before claiming the app is ready; otherwise the first page load looks broken.
   info "warming the plan (persisted artifact; the first run computes it once)..."
+  local warm_url="http://127.0.0.1:8000/api/plan"
+  [[ "$TS_FRONTEND" == "python" ]] || warm_url="http://127.0.0.1:$FRONTEND_PORT/api/plan"
   for _ in $(seq 1 30); do
-    if curl -fsS -m 2 "http://127.0.0.1:8000/api/plan" >/dev/null 2>&1; then
+    if curl -fsS -m 2 "$warm_url" >/dev/null 2>&1; then
       info "plan ready → open http://localhost:$FRONTEND_PORT"
       break
     fi
@@ -61,7 +96,7 @@ cmd_run() {
 }
 
 cmd_stop() {
-  for name in backend frontend; do
+  for name in backend frontend core; do
     if [[ -f "$PID_DIR/$name.pid" ]]; then
       pid=$(cat "$PID_DIR/$name.pid")
       if kill -0 "$pid" 2>/dev/null; then kill "$pid" && info "stopped $name ($pid)"; else warn "$name not running"; fi
@@ -79,6 +114,11 @@ cmd_logs() {
 }
 
 cmd_build() {
+  if [[ "$TS_FRONTEND" != "python" ]]; then
+    info "rust core tests + release build..."
+    ensure_core
+    (cd "$CORE" && cargo test --release -q) || die "rust core tests failed"
+  fi
   info "frontend syntax check (node --check, no build step)..."
   for f in "$FRONTEND"/js/*.js; do node --check "$f" || die "syntax error in $f"; done
   info "backend tests..."
@@ -107,11 +147,10 @@ cmd_lan() {
 
 cmd_start() {
   ensure_backend_venv
-  info "production start — backend :8000 (no reload) + static frontend :$FRONTEND_PORT"
-  nohup "$BACKEND/.venv/bin/python" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --app-dir "$BACKEND" > "$PID_DIR/backend.log" 2>&1 & echo $! > "$PID_DIR/backend.pid"
-  (cd "$FRONTEND" && nohup python3 -m http.server "$FRONTEND_PORT" --bind 127.0.0.1 > "$PID_DIR/frontend.log" 2>&1 & echo $! > "$PID_DIR/frontend.pid")
-  info "started — health: http://localhost:8000/api/health"
-  info "the plan needs the backend's CORS to allow :$FRONTEND_PORT (it does by default)"
+  info "production start — backend :8000 (no reload) + frontend :$FRONTEND_PORT"
+  RUST_CORE_URL="$(core_url)" nohup "$BACKEND/.venv/bin/python" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --app-dir "$BACKEND" > "$PID_DIR/backend.log" 2>&1 & echo $! > "$PID_DIR/backend.pid"
+  start_frontend "${CORE_BIND:-127.0.0.1}"
+  info "started — health: http://localhost:$FRONTEND_PORT/healthz (rust core + python)"
 }
 
 cmd_clean() {
@@ -180,6 +219,13 @@ PY
 # The two checks that decide whether the claims on screen are still true: the
 # backend suite (which diffs the rule chain against the study's own code, and
 # every cited figure against the study's own documents) and the typecheck.
+cmd_linux() {
+  info "building Linux app (linux/)..."
+  cmake -S "$LINUX_DIR" -B "$LINUX_DIR/build" -DCMAKE_BUILD_TYPE=Release >/dev/null || die "cmake configure failed"
+  cmake --build "$LINUX_DIR/build" -j >/dev/null || die "linux app build failed"
+  exec "$LINUX_DIR/build/trading-suite-linux" "$@"
+}
+
 cmd_verify() {
   ensure_backend_venv
   # The venv is built from requirements.txt, which does not include pytest, and
@@ -190,12 +236,23 @@ cmd_verify() {
   fi
   # Both checks run even when the first fails: a failing test is exactly when the
   # typecheck is worth having, and stopping at the first error hides it.
-  local backend_status=0 frontend_status=0
+  local backend_status=0 frontend_status=0 core_status=0
   info "backend tests (rule chain, cited figures, sizing, verdict, refresh)…"
   (cd "$BACKEND" && .venv/bin/python -m pytest tests -q) || backend_status=$?
   info "frontend syntax check (node --check over frontend-native/js)..."
   for f in "$FRONTEND"/js/*.js; do node --check "$f" || frontend_status=$?; done
-  if [[ "$backend_status" -eq 0 && "$frontend_status" -eq 0 ]]; then
+  info "rust core tests..."
+  if [[ "$TS_FRONTEND" == "python" ]]; then
+    info "skipped (TS_FRONTEND=python)"
+  else
+    export PATH="$HOME/.cargo/bin:$PATH"
+    if command -v cargo >/dev/null 2>&1; then
+      cargo test --manifest-path "$CORE/Cargo.toml" -q || core_status=$?
+    else
+      warn "cargo not installed — skip rust tests (install rustup, or TS_FRONTEND=python)"
+    fi
+  fi
+  if [[ "$backend_status" -eq 0 && "$frontend_status" -eq 0 && "$core_status" -eq 0 ]]; then
     info "all clean"
     return 0
   fi
@@ -215,6 +272,7 @@ case "${1:-run}" in
   start)        cmd_start ;;
   lan)          cmd_lan ;;
   verify)       cmd_verify ;;
+  linux)        shift; cmd_linux "$@" ;;
   clean)        cmd_clean ;;
-  *) echo "Usage: $0 {run|dev|plan|sync-data|sync-bg|sync-status|build|start|lan|stop|logs|verify|clean}"; exit 1 ;;
+  *) echo "Usage: $0 {run|dev|plan|sync-data|sync-bg|sync-status|build|start|lan|stop|logs|verify|linux|clean}"; exit 1 ;;
 esac

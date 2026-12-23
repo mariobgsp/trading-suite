@@ -76,7 +76,7 @@ jobs:
           repository: mariobgsp/trading-backtest-docs
           token: ${{ secrets.STUDY_REPO_TOKEN }}
           path: trading-backtest-docs
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
